@@ -5,7 +5,7 @@
 	"Description": "Customize++ builds on Customize+ and expands it. Edit your character's bones beyond FFXIV's limits with a bone map, an on-screen bone gizmo, a glow on the part of the body a bone moves, multi-bone editing and per-bone undo. It keeps Customize+'s profiles, templates, commands and IPC, so it replaces Customize+ and only one of the two can be installed. Based on Customize+ by Risa and contributors.",
 	"InternalName": "CustomizePlus",
 	"ApplicableVersion": "any",
-	"AssemblyVersion": "2.0.0.1",
+	"AssemblyVersion": "2.0.0.2",
 	"RepoUrl": "https://github.com/link-0402/CustomizePlusPlus",
 	"Tags": [
 		"Anamnesis",
