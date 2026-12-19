@@ -1,85 +1,85 @@
-using CustomizePlusPlus.Armatures.Events;
-using CustomizePlusPlus.Configuration.Data;
+using CustomizePlusPlus.Bridge;
 using CustomizePlusPlus.Core.Data;
 using CustomizePlusPlus.Core.Events;
-using CustomizePlusPlus.Core.Helpers;
-using CustomizePlusPlus.Core.Services;
 using CustomizePlusPlus.Game.Services;
-using CustomizePlusPlus.GameData.Data;
 using CustomizePlusPlus.GameData.Extensions;
 using CustomizePlusPlus.Profiles.Data;
 using CustomizePlusPlus.Profiles.Enums;
 using CustomizePlusPlus.Profiles.Events;
-using CustomizePlusPlus.Profiles.Exceptions;
 using CustomizePlusPlus.Templates;
 using CustomizePlusPlus.Templates.Data;
 using CustomizePlusPlus.Templates.Events;
+using Dalamud.Game.ClientState.Objects.Enums;
 using Penumbra.GameData.Actors;
 using Penumbra.GameData.Enums;
 using Penumbra.GameData.Interop;
+using Penumbra.GameData.Structs;
+using Penumbra.String;
 
 namespace CustomizePlusPlus.Profiles;
 
 /// <summary>
-///     Container class for administrating <see cref="Profile" />s during runtime.
+/// Customize+'s profiles, mirrored (<see cref="ProfileMirror"/>): the list and the default profiles are read through the
+/// <see cref="CplusBridge"/> and kept current from Customize+'s events, and every change is made by Customize+ on its own profile,
+/// which saves it. Customize++ stores no profiles of its own. While Customize+ isn't reachable the list is empty and changes do nothing.
 /// </summary>
-public partial class ProfileManager : IDisposable
+public class ProfileManager : IDisposable
 {
     private readonly TemplateManager _templateManager;
     private readonly TemplateEditorManager _templateEditorManager;
-    private readonly SaveService _saveService;
+    private readonly CplusBridge _bridge;
     private readonly Logger _logger;
-    private readonly PluginConfiguration _configuration;
+    private readonly CplusSettings _cplusSettings;
     private readonly ActorManager _actorManager;
     private readonly GameObjectService _gameObjectService;
     private readonly ActorObjectManager _objectManager;
-    private readonly ReverseNameDicts _reverseNameDicts;
-    private readonly MessageService _messageService;
     private readonly ProfileChanged _event;
     private readonly TemplateChanged _templateChangedEvent;
     private readonly ReloadEvent _reloadEvent;
-    private readonly ArmatureChanged _armatureChangedEvent;
+    private readonly ProfileMirror _mirror;
 
     public readonly List<Profile> Profiles = new();
 
-    public Profile? DefaultProfile { get; private set; }
-    public Profile? DefaultLocalPlayerProfile { get; private set; }
+    public Profile? DefaultProfile
+        => _mirror.DefaultProfile;
+
+    public Profile? DefaultLocalPlayerProfile
+        => _mirror.DefaultLocalPlayerProfile;
+
+    /// <summary> A profile appeared, went, or changed its name or path in Customize+'s tree: <see cref="ProfileFileSystem"/> follows. </summary>
+    internal event Action? TreeChanged;
 
     public ProfileManager(
         TemplateManager templateManager,
         TemplateEditorManager templateEditorManager,
-        SaveService saveService,
+        CplusBridge bridge,
         Logger logger,
-        PluginConfiguration configuration,
+        CplusSettings cplusSettings,
         ActorManager actorManager,
         GameObjectService gameObjectService,
         ActorObjectManager objectManager,
-        ReverseNameDicts reverseNameDicts,
-        MessageService messageService,
         ProfileChanged @event,
         TemplateChanged templateChangedEvent,
-        ReloadEvent reloadEvent,
-        ArmatureChanged armatureChangedEvent)
+        ReloadEvent reloadEvent)
     {
         _templateManager = templateManager;
         _templateEditorManager = templateEditorManager;
-        _saveService = saveService;
+        _bridge = bridge;
         _logger = logger;
-        _configuration = configuration;
+        _cplusSettings = cplusSettings;
         _actorManager = actorManager;
         _gameObjectService = gameObjectService;
         _objectManager = objectManager;
-        _reverseNameDicts = reverseNameDicts;
-        _messageService = messageService;
         _event = @event;
+        _mirror = new ProfileMirror(Profiles, _templateManager.GetTemplate, ToActor);
+        //the template list is reloaded first on every bridge change (TemplateManager subscribes to it), then announces ReloadedAll here
         _templateChangedEvent = templateChangedEvent;
         _templateChangedEvent.Subscribe(OnTemplateChange, TemplateChanged.Priority.ProfileManager);
         _reloadEvent = reloadEvent;
         _reloadEvent.Subscribe(OnReload, ReloadEvent.Priority.ProfileManager);
-        _armatureChangedEvent = armatureChangedEvent;
-        _armatureChangedEvent.Subscribe(OnArmatureChange, ArmatureChanged.Priority.ProfileManager);
-
-        CreateProfileFolder(saveService);
+        _bridge.ProfileChanged += OnCplusProfileChanged;
+        _bridge.TreeChanged += OnCplusTreeChanged;
+        _bridge.Tick += OnBridgeTick;
 
         LoadProfiles();
     }
@@ -87,64 +87,31 @@ public partial class ProfileManager : IDisposable
     public void Dispose()
     {
         _templateChangedEvent.Unsubscribe(OnTemplateChange);
+        _reloadEvent.Unsubscribe(OnReload);
+        _bridge.ProfileChanged -= OnCplusProfileChanged;
+        _bridge.TreeChanged -= OnCplusTreeChanged;
+        _bridge.Tick -= OnBridgeTick;
     }
 
-    /// <summary>
-    /// Main rendering function, called from rendering hook after calling ArmatureManager.OnRender
-    /// </summary>
-    public void OnRender()
+    private ICplusWrites Writes
+        => _bridge;
+
+    /// <summary> Read the whole list and the defaults from Customize+ again (empty while it isn't reachable, unchanged when the read fails). </summary>
+    public void LoadProfiles()
     {
-
+        if (ApplyList(reload: true))
+            _logger.Debug($"Mirrored {Profiles.Count} profiles from Customize+ ({_bridge.State}).");
     }
 
-    public Profile Create(string name, bool handlePath)
-    {
-        var (actualName, path) = NameParsingHelper.ParseName(name, handlePath);
-        var profile = new Profile
-        {
-            CreationDate = DateTimeOffset.UtcNow,
-            ModifiedDate = DateTimeOffset.UtcNow,
-            UniqueId = CreateNewGuid(),
-            Name = actualName,
-            Index = Profiles.Count
-        };
-
-        Profiles.Add(profile);
-        _logger.Debug($"Added new profile {profile.UniqueId}.");
-
-        _saveService.ImmediateSave(profile);
-
-        _event.Invoke(new ProfileChanged.Arguments(ProfileChanged.Type.Created, profile, path));
-
-        return profile;
-    }
+    public Profile? Create(string name, bool handlePath)
+        => Created(Writes.CreateProfile(name, handlePath), "create");
 
     /// <summary>
     /// Create a new profile by cloning passed profile
     /// </summary>
     /// <returns></returns>
-    public Profile Clone(Profile clone, string name, bool handlePath)
-    {
-        var (actualName, path) = NameParsingHelper.ParseName(name, handlePath);
-        var profile = new Profile(clone)
-        {
-            CreationDate = DateTimeOffset.UtcNow,
-            ModifiedDate = DateTimeOffset.UtcNow,
-            UniqueId = CreateNewGuid(),
-            Name = actualName,
-            Enabled = false,
-            Index = Profiles.Count
-        };
-
-        Profiles.Add(profile);
-        _logger.Debug($"Added new profile {profile.UniqueId} by cloning.");
-
-        _saveService.ImmediateSave(profile);
-
-        _event.Invoke(new ProfileChanged.Arguments(ProfileChanged.Type.Created, profile, path));
-
-        return profile;
-    }
+    public Profile? Clone(Profile clone, string name, bool handlePath)
+        => IsMirrored(clone) ? Created(Writes.CloneProfile(clone.UniqueId, name, handlePath), "clone") : null;
 
     /// <summary>
     /// Copy the bones of the given families out of the profile's templates into new templates on a new, disabled profile.
@@ -163,98 +130,15 @@ public partial class ProfileManager : IDisposable
         if (removeFromSource && source.IsWriteProtected)
             throw new InvalidOperationException("Cannot remove bones from a write-protected profile.");
 
-        var parts = ProfileSplit.Plan(source.Templates, families);
-        if (parts.Count == 0)
+        if (!IsMirrored(source))
+            throw new InvalidOperationException("Customize+ does not have this profile.");
+
+        var created = CplusComposer.SplitByBoneFamilies(Writes, source, Profiles, families, newName, removeFromSource);
+        if (created == null)
             return null;
 
-        //everything new is created before the source changes, so a failure midway cannot lose bones
-        var newTemplates = parts
-            .Select(part => _templateManager.Create(ProfileSplit.TemplateName(part.Source.Name, part.Families), part.Taken, false))
-            .ToList();
-
-        var (actualName, path) = NameParsingHelper.ParseName(newName, true);
-        var profile = new Profile
-        {
-            CreationDate = DateTimeOffset.UtcNow,
-            ModifiedDate = DateTimeOffset.UtcNow,
-            UniqueId = CreateNewGuid(),
-            Name = actualName,
-            Characters = source.Characters.ToList(),
-            Priority = source.Priority,
-            Templates = newTemplates,
-            Enabled = false,
-            Index = Profiles.Count
-        };
-
-        for (var i = 0; i < parts.Count; ++i)
-        {
-            if (source.DisabledTemplates.Contains(parts[i].Source.UniqueId))
-                profile.DisabledTemplates.Add(newTemplates[i].UniqueId);
-        }
-
-        Profiles.Add(profile);
-        _logger.Debug($"Added new profile {profile.UniqueId} by splitting {string.Join(", ", families)} off {source.UniqueId}.");
-
-        _saveService.ImmediateSave(profile);
-
-        _event.Invoke(new ProfileChanged.Arguments(ProfileChanged.Type.Created, profile, path));
-
-        if (!removeFromSource)
-            return profile;
-
-        //first pass: decide and create the "(rest)" copies, so a failure here still leaves the source untouched
-        var actions = new ProfileSplit.SourceAction[parts.Count];
-        var rests = new Template?[parts.Count];
-        for (var i = 0; i < parts.Count; ++i)
-        {
-            var template = parts[i].Source;
-            actions[i] = ProfileSplit.DecideSourceAction(parts[i].Remaining.Count, template.IsWriteProtected,
-                Profiles.Any(p => p != source && p.Templates.Contains(template)));
-            if (actions[i] != ProfileSplit.SourceAction.Swap)
-                continue;
-
-            rests[i] = _templateManager.Create(ProfileSplit.RestTemplateName(template.Name), parts[i].Remaining, false);
-            if (template.IsWriteProtected)
-                _templateManager.SetWriteProtection(rests[i]!, true);
-        }
-
-        //second pass: change the source
-        for (var i = 0; i < parts.Count; ++i)
-        {
-            var template = parts[i].Source;
-            var index = source.Templates.IndexOf(template);
-            if (index < 0)
-                continue;
-
-            switch (actions[i])
-            {
-                case ProfileSplit.SourceAction.Remove:
-                    //the template stays in the library, only this profile drops it
-                    DeleteTemplate(source, index);
-                    if (!source.Templates.Contains(template))
-                        source.DisabledTemplates.Remove(template.UniqueId);
-                    break;
-                case ProfileSplit.SourceAction.Swap:
-                    var rest = rests[i]!;
-
-                    //set before the swap so the copy never applies while it should be disabled
-                    if (source.DisabledTemplates.Contains(template.UniqueId))
-                        source.DisabledTemplates.Add(rest.UniqueId);
-
-                    ChangeTemplate(source, index, rest);
-                    if (!source.Templates.Contains(template))
-                        source.DisabledTemplates.Remove(template.UniqueId);
-                    break;
-                default:
-                    _templateManager.RemoveBones(template, parts[i].Taken.Keys);
-                    break;
-            }
-        }
-
-        SaveProfile(source);
-        _logger.Debug($"Removed split bones from profile {source.UniqueId}.");
-
-        return profile;
+        _logger.Debug($"Added new profile {created} by splitting {string.Join(", ", families)} off {source.UniqueId}.");
+        return Created(created, "split off");
     }
 
     /// <summary>
@@ -263,17 +147,10 @@ public partial class ProfileManager : IDisposable
     public void Rename(Profile profile, string newName)
     {
         newName = newName.Trim();
-
-        var oldName = profile.Name;
-        if (oldName == newName)
+        if (profile.Name == newName)
             return;
 
-        profile.Name = newName;
-
-        SaveProfile(profile);
-
-        _logger.Debug($"Renamed profile {profile.UniqueId}.");
-        _event.Invoke(new ProfileChanged.Arguments(ProfileChanged.Type.Renamed, profile, oldName));
+        Write(profile, "rename", id => Writes.RenameProfile(id, newName));
     }
 
     /// <summary>
@@ -284,14 +161,7 @@ public partial class ProfileManager : IDisposable
         if (!actorIdentifier.IsValid || profile.Characters.Any(x => actorIdentifier.MatchesIgnoringOwnership(x)) || profile.IsTemporary)
             return false;
 
-        profile.Characters.Add(actorIdentifier);
-
-        SaveProfile(profile);
-
-        _logger.Debug($"Add character for profile {profile.UniqueId}.");
-        _event.Invoke(new ProfileChanged.Arguments(ProfileChanged.Type.AddedCharacter, profile, actorIdentifier));
-
-        return true;
+        return Write(profile, "add a character to", id => Writes.AddProfileCharacter(id, CplusConvert.ToData(actorIdentifier)));
     }
 
     /// <summary>
@@ -299,17 +169,15 @@ public partial class ProfileManager : IDisposable
     /// </summary>
     public bool DeleteCharacter(Profile profile, ActorIdentifier actorIdentifier)
     {
-        if (!actorIdentifier.IsValid || !profile.Characters.Any(x => actorIdentifier.MatchesIgnoringOwnership(x)) || profile.IsTemporary)
+        if (!actorIdentifier.IsValid || profile.IsTemporary)
             return false;
 
-        profile.Characters.Remove(actorIdentifier);
+        //Customize+ removes by equality with its own identifier, so the one it holds is sent back
+        var index = profile.Characters.FindIndex(x => actorIdentifier.MatchesIgnoringOwnership(x));
+        if (index < 0 || index >= profile.CplusCharacters.Count)
+            return false;
 
-        SaveProfile(profile);
-
-        _logger.Debug($"Removed character from profile {profile.UniqueId}.");
-        _event.Invoke(new ProfileChanged.Arguments(ProfileChanged.Type.RemovedCharacter, profile, actorIdentifier));
-
-        return true;
+        return Write(profile, "remove a character from", id => Writes.DeleteProfileCharacter(id, profile.CplusCharacters[index]));
     }
 
     /// <summary>
@@ -319,9 +187,9 @@ public partial class ProfileManager : IDisposable
     public void Delete(Profile profile)
     {
         if (profile.IsTemporary)
-            throw new InvalidOperationException("Cannot delete temporary profile using Delete method, use RemoveTemporaryProfile instead.");
+            throw new InvalidOperationException("Cannot delete a temporary profile: Customize+'s IPC set it.");
 
-        DeleteProfile(profile);
+        Write(profile, "delete", Writes.DeleteProfile);
     }
 
     /// <summary>
@@ -332,12 +200,7 @@ public partial class ProfileManager : IDisposable
         if (profile.IsWriteProtected == value)
             return;
 
-        profile.IsWriteProtected = value;
-
-        SaveProfile(profile);
-
-        _logger.Debug($"Set profile {profile.UniqueId} to {(value ? string.Empty : "no longer be ")} write-protected.");
-        _event.Invoke(new ProfileChanged.Arguments(ProfileChanged.Type.WriteProtection, profile, value));
+        Write(profile, "write-protect", id => Writes.SetProfileWriteProtection(id, value));
     }
 
     public void SetEnabled(Profile profile, bool value, bool force = false)
@@ -345,31 +208,7 @@ public partial class ProfileManager : IDisposable
         if (profile.Enabled == value && !force)
             return;
 
-        profile.Enabled = value;
-
-        SaveProfile(profile);
-
-        _event.Invoke(new ProfileChanged.Arguments(ProfileChanged.Type.Toggled, profile, value));
-    }
-
-    public void SetEnabled(Guid profileId, bool value)
-    {
-        var profile = Profiles.FirstOrDefault(x => x.UniqueId == profileId && x.ProfileType == ProfileType.Normal);
-
-        if (profile != null)
-            SetEnabled(profile, value);
-        else
-            throw new ProfileNotFoundException();
-    }
-
-    public void SetPriority(Guid profileId, int value)
-    {
-        var profile = Profiles.FirstOrDefault(x => x.UniqueId == profileId && x.ProfileType == ProfileType.Normal);
-
-        if (profile != null)
-            SetPriority(profile, value);
-        else
-            throw new ProfileNotFoundException();
+        Write(profile, "enable", id => Writes.SetProfileEnabled(id, value, force));
     }
 
     public void SetPriority(Profile profile, int value)
@@ -377,26 +216,18 @@ public partial class ProfileManager : IDisposable
         if (profile.Priority == value)
             return;
 
-        if (value > int.MaxValue || value < int.MinValue)
-            return;
-
-        profile.Priority = value;
-
-        SaveProfile(profile);
-
-        _event.Invoke(new ProfileChanged.Arguments(ProfileChanged.Type.PriorityChanged, profile, value));
+        Write(profile, "set the priority of", id => Writes.SetProfilePriority(id, value));
     }
 
+    //the writes by index send Customize+'s index of the slot and the template our list shows in it, which Customize+ must still hold there
     public void DeleteTemplate(Profile profile, int templateIndex)
     {
+        if (templateIndex >= profile.Templates.Count || templateIndex < 0)
+            return;
+
         _logger.Debug($"Deleting template #{templateIndex} from {profile}...");
-
-        var template = profile.Templates[templateIndex];
-        profile.Templates.RemoveAt(templateIndex);
-
-        SaveProfile(profile);
-
-        _event.Invoke(new ProfileChanged.Arguments(ProfileChanged.Type.RemovedTemplate, profile, template));
+        var expected = profile.Templates[templateIndex].UniqueId;
+        Write(profile, "remove a template from", id => Writes.DeleteProfileTemplate(id, profile.LiveTemplateIndex(templateIndex), expected));
     }
 
     public void AddTemplate(Profile profile, Template template)
@@ -404,13 +235,7 @@ public partial class ProfileManager : IDisposable
         if (profile.Templates.Contains(template))
             return;
 
-        profile.Templates.Add(template);
-
-        SaveProfile(profile);
-
-        _logger.Debug($"Added template: {template.UniqueId} to {profile.UniqueId}");
-
-        _event.Invoke(new ProfileChanged.Arguments(ProfileChanged.Type.AddedTemplate, profile, template));
+        Write(profile, "add a template to", id => Writes.AddProfileTemplate(id, template.UniqueId));
     }
 
     public void ChangeTemplate(Profile profile, int index, Template newTemplate)
@@ -421,24 +246,18 @@ public partial class ProfileManager : IDisposable
         if (profile.Templates[index] == newTemplate)
             return;
 
-        var oldTemplate = profile.Templates[index];
-        profile.Templates[index] = newTemplate;
-
-        SaveProfile(profile);
-
-        _logger.Debug($"Changed template on profile {profile.UniqueId} from {oldTemplate.UniqueId} to {newTemplate.UniqueId}");
-        _event.Invoke(new ProfileChanged.Arguments(ProfileChanged.Type.ChangedTemplate, profile, (index, oldTemplate, newTemplate)));
+        var expected = profile.Templates[index].UniqueId;
+        Write(profile, "change a template of", id => Writes.ChangeProfileTemplate(id, profile.LiveTemplateIndex(index), expected, newTemplate.UniqueId));
     }
 
     public void MoveTemplate(Profile profile, int fromIndex, int toIndex)
     {
-        if (!profile.Templates.Move(fromIndex, toIndex))
+        if (fromIndex >= profile.Templates.Count || fromIndex < 0 || toIndex < 0)
             return;
 
-        SaveProfile(profile);
-
-        _logger.Debug($"Moved template {fromIndex + 1} to position {toIndex + 1}.");
-        _event.Invoke(new ProfileChanged.Arguments(ProfileChanged.Type.MovedTemplate, profile, (fromIndex, toIndex)));
+        var expected = profile.Templates[fromIndex].UniqueId;
+        var liveTo = toIndex < profile.Templates.Count ? profile.LiveTemplateIndex(toIndex) : profile.LiveTemplateIds.Count - 1;
+        Write(profile, "move a template of", id => Writes.MoveProfileTemplate(id, profile.LiveTemplateIndex(fromIndex), expected, liveTo));
     }
 
     public void ToggleTemplate(Profile profile, int index)
@@ -446,19 +265,8 @@ public partial class ProfileManager : IDisposable
         if (index >= profile.Templates.Count || index < 0)
             return;
 
-        var template = profile.Templates[index];
-
-        var eventType = ProfileChanged.Type.DisabledTemplate;
-        if (!profile.DisabledTemplates.Add(template.UniqueId))
-        {
-            eventType = ProfileChanged.Type.EnabledTemplate;
-            profile.DisabledTemplates.Remove(template.UniqueId);
-        }
-
-        SaveProfile(profile);
-
-        _logger.Debug($"Toggled template {template.UniqueId} on profile {profile.UniqueId}");
-        _event.Invoke(new ProfileChanged.Arguments(eventType, profile, template));
+        var expected = profile.Templates[index].UniqueId;
+        Write(profile, "toggle a template of", id => Writes.ToggleProfileTemplate(id, profile.LiveTemplateIndex(index), expected));
     }
 
     public bool EnableTemplate(Profile profile, Guid templateId)
@@ -466,20 +274,7 @@ public partial class ProfileManager : IDisposable
         if (profile.Templates.All(t => t.UniqueId != templateId))
             return false;
 
-        var template = profile.Templates.Find(t => t.UniqueId == templateId);
-        if (template == null)
-            return false;
-
-        if (!profile.DisabledTemplates.Remove(templateId))
-        {
-            // Template was already enabled.
-            return true;
-        }
-
-        SaveProfile(profile);
-        _logger.Debug($"Enable template {templateId} on profile {profile.UniqueId}");
-        _event.Invoke(new ProfileChanged.Arguments(ProfileChanged.Type.EnabledTemplate, profile, template));
-        return true;
+        return Write(profile, "enable a template of", id => Writes.EnableProfileTemplate(id, templateId));
     }
 
     public bool DisableTemplate(Profile profile, Guid templateId)
@@ -487,156 +282,39 @@ public partial class ProfileManager : IDisposable
         if (profile.Templates.All(t => t.UniqueId != templateId))
             return false;
 
-        var template = profile.Templates.Find(t => t.UniqueId == templateId);
-        if (template == null)
-            return false;
-
-        if (!profile.DisabledTemplates.Add(templateId))
-        {
-            // Template was already disabled.
-            return true;
-        }
-
-        SaveProfile(profile);
-        _logger.Debug($"Disable template {templateId} on profile {profile.UniqueId}");
-        _event.Invoke(new ProfileChanged.Arguments(ProfileChanged.Type.DisabledTemplate, profile, template));
-        return true;
+        return Write(profile, "disable a template of", id => Writes.DisableProfileTemplate(id, templateId));
     }
 
     public void SetDefaultProfile(Profile? profile)
     {
-        if (profile == null)
-        {
-            if (DefaultProfile == null)
-                return;
-        }
-        else if (!Profiles.Contains(profile))
+        if (profile == DefaultProfile || (profile != null && !IsMirrored(profile)))
             return;
 
-        var previousProfile = DefaultProfile;
-
-        DefaultProfile = profile;
-        _configuration.DefaultProfile = profile?.UniqueId ?? Guid.Empty;
-        _configuration.Save();
-
-        _logger.Debug($"Set profile {profile?.Incognito ?? "no profile"} as default");
-        _event.Invoke(new ProfileChanged.Arguments(ProfileChanged.Type.ChangedDefaultProfile, profile, previousProfile));
+        if (!Writes.SetDefaultProfile(profile?.UniqueId))
+            _logger.Warning($"Customize+ did not set {profile?.Incognito ?? "no profile"} as default ({_bridge.State}).");
+        RefreshDefaults();
     }
 
     public void SetDefaultLocalPlayerProfile(Profile? profile)
     {
-        if (profile == null)
-        {
-            if (DefaultLocalPlayerProfile == null)
-                return;
-        }
-        else if (!Profiles.Contains(profile))
+        if (profile == DefaultLocalPlayerProfile || (profile != null && !IsMirrored(profile)))
             return;
 
-        var previousProfile = DefaultLocalPlayerProfile;
-
-        DefaultLocalPlayerProfile = profile;
-        _configuration.DefaultLocalPlayerProfile = profile?.UniqueId ?? Guid.Empty;
-        _configuration.Save();
-
-        _logger.Debug($"Set profile {profile?.Incognito ?? "no profile"} as default local player profile");
-        _event.Invoke(new ProfileChanged.Arguments(ProfileChanged.Type.ChangedDefaultLocalPlayerProfile, profile, previousProfile));
-    }
-
-    //warn: temporary profile system does not support any world identifiers
-    public void AddTemporaryProfile(Profile profile, Actor actor)
-    {
-        if (!actor.Identifier(_actorManager, out var identifier))
-            throw new ActorNotFoundException();
-
-        profile.Enabled = true;
-        profile.ProfileType = ProfileType.Temporary;
-        profile.Priority = int.MaxValue; //Make sure temporary profile is always at max priority
-
-        var permanentIdentifier = identifier.CreatePermanent();
-        profile.Characters.Clear();
-        profile.Characters.Add(permanentIdentifier); //warn: identifier must not be AnyWorld or stuff will break!
-
-        var existingProfile = Profiles.FirstOrDefault(p => p.Characters.Count == 1 && p.Characters[0].Matches(permanentIdentifier) && p.IsTemporary);
-        if (existingProfile != null)
-        {
-            _logger.Debug($"Temporary profile for {permanentIdentifier.Incognito(null)} already exists, removing...");
-            DeleteProfile(existingProfile);
-        }
-
-        profile.Index = Profiles.Count; // capture index *after* potential DeleteProfile() above
-        Profiles.Add(profile);
-
-        _logger.Debug($"Added temporary profile for {permanentIdentifier}");
-        _event.Invoke(new ProfileChanged.Arguments(ProfileChanged.Type.TemporaryProfileAdded, profile, null));
-    }
-
-    public void RemoveTemporaryProfile(Guid profileId)
-    {
-        var profile = Profiles.FirstOrDefault(x => x.UniqueId == profileId && x.IsTemporary);
-        if (profile == null)
-            throw new ProfileNotFoundException();
-
-        if (!profile.IsTemporary) //sanity check, should never reach this point with non-temporary profile
-            throw new InvalidOperationException("This method can only be used to delete temporary profiles.");
-
-        DeleteProfile(profile);
-    }
-
-    public void RemoveTemporaryProfile(Actor actor)
-    {
-        if (!actor.Identifier(_actorManager, out var identifier))
-            throw new ActorNotFoundException();
-
-        var profile = Profiles.FirstOrDefault(x => x.Characters.Count == 1 && x.Characters[0] == identifier && x.IsTemporary);
-        if (profile == null)
-            throw new ProfileNotFoundException();
-
-        if (!profile.IsTemporary) //sanity check, should never reach this point with non-temporary profile
-            throw new InvalidOperationException("This method can only be used to delete temporary profiles.");
-
-        DeleteProfile(profile);
-    }
-
-    /// <summary>
-    /// Return profile by actor identifier, does not return temporary profiles.
-    /// </summary>
-    /// todo: use GetEnabledProfilesByActor
-    public Profile? GetActiveProfileByActor(Actor actor)
-    {
-        var actorIdentifier = actor.GetIdentifier(_actorManager);
-
-        if (!actorIdentifier.IsValid)
-            return null;
-
-        if (actorIdentifier.Type == IdentifierType.Owned && !actorIdentifier.IsOwnedByLocalPlayer())
-            return null;
-
-        var query = Profiles.Where(p => p.Characters.Any(x => x.MatchesIgnoringOwnership(actorIdentifier)) && !p.IsTemporary && p.Enabled);
-
-        var profile = query.OrderByDescending(x => x.Priority).FirstOrDefault();
-
-        if (profile == null)
-        {
-            if (DefaultLocalPlayerProfile?.Enabled == true)
-                return DefaultLocalPlayerProfile;
-
-            return null;
-        }
-
-        return profile;
+        if (!Writes.SetDefaultLocalPlayerProfile(profile?.UniqueId))
+            _logger.Warning($"Customize+ did not set {profile?.Incognito ?? "no profile"} as default local player profile ({_bridge.State}).");
+        RefreshDefaults();
     }
 
     //todo: replace with dictionary
     /// <summary>
-    /// Returns all enabled profiles which might apply to the given object, prioritizing temporary profiles and editor profile.
+    /// Returns all enabled profiles which might apply to the given object, by Customize+'s rules, prioritizing temporary profiles.
     /// </summary>
     public IEnumerable<Profile> GetEnabledProfilesByActor(ActorIdentifier actorIdentifier)
     {
         //performance: using textual override for ProfileAppliesTo here to not call
         //GetGameObjectName every time we are trying to check object against profiles
 
-        if (_objectManager.IsInLobby && !_configuration.ProfileApplicationSettings.ApplyInLobby)
+        if (_objectManager.IsInLobby && !_cplusSettings[CplusSetting.ApplyInLobby])
             yield break;
 
         (actorIdentifier, _) = _gameObjectService.GetTrueActorForSpecialTypeActor(actorIdentifier);
@@ -663,9 +341,6 @@ public partial class ProfileManager : IDisposable
 
             return profile.Characters.Any(x => x.MatchesIgnoringOwnership(actorIdentifier));
         }
-
-        if (_templateEditorManager.IsEditorActive && _templateEditorManager.EditorProfile.Enabled && IsProfileAppliesToCurrentActor(_templateEditorManager.EditorProfile))
-            yield return _templateEditorManager.EditorProfile;
 
         foreach (var profile in Profiles.OrderByDescending(x => x.Priority))
         {
@@ -694,9 +369,6 @@ public partial class ProfileManager : IDisposable
         foreach (var profile in Profiles.OrderByDescending(x => x.Priority))
             if (profile.Templates.Contains(template))
                 yield return profile;
-
-        if (_templateEditorManager.EditorProfile.Templates.Contains(template))
-            yield return _templateEditorManager.EditorProfile;
     }
 
     /// <summary>
@@ -707,73 +379,164 @@ public partial class ProfileManager : IDisposable
         if (profile.Source == source)
             return;
 
-        SaveProfile(profile, source);
+        Write(profile, "set the source of", id => Writes.SetProfileSource(id, source));
     }
 
-    private void SaveProfile(Profile profile, DataSource source = DataSource.User)
+    /// <summary>
+    /// Move <paramref name="profile"/>'s node in Customize+'s tree, or the folder <paramref name="levelsUp"/> levels above it, to
+    /// <paramref name="newPath"/>. Customize+'s tree raises no profile event for it, so the paths are read again here.
+    /// </summary>
+    internal bool MoveInTree(Profile profile, int levelsUp, string newPath)
     {
-        //disallow saving special profiles
-        if (profile.ProfileType != ProfileType.Normal)
-            return;
-
-        if (profile.Source != source)
-            profile.Source = source;
-
-        profile.ModifiedDate = DateTimeOffset.UtcNow;
-        _saveService.QueueSave(profile);
+        var done = Write(profile, "move", id => Writes.MoveInTree(true, id, levelsUp, newPath));
+        RefreshAll();
+        return done;
     }
 
-    private bool DeleteProfile(Profile profile)
+    private bool IsMirrored(Profile profile)
+        => _mirror.Get(profile.UniqueId) == profile;
+
+    //ours for a Customize+ character: the same fields, unchecked, since Customize+ checked them
+    private ActorIdentifier ToActor(CplusActorData actor)
+        => _actorManager.CreateIndividualUnchecked((IdentifierType)actor.Type,
+            actor.PlayerName.Length == 0 ? ByteString.Empty : ByteString.FromStringUnsafe(actor.PlayerName, null),
+            actor.Value, (ObjectKind)actor.Kind, new NpcId(actor.DataId));
+
+    //Customize+'s event normally updated the mirror already; reading the item again covers a missed or unidentifiable one
+    private Profile? Created(Guid? id, string what)
     {
-        if (profile.Index >= Profiles.Count || profile.Index < 0 || Profiles[profile.Index] != profile)
+        if (id is not { } created)
+        {
+            _logger.Warning($"Customize+ did not {what} a profile ({_bridge.State}).");
+            return null;
+        }
+
+        Refresh(created);
+        return _mirror.Get(created);
+    }
+
+    private bool Write(Profile profile, string what, Func<Guid, bool> write)
+    {
+        if (!IsMirrored(profile))
+        {
+            _logger.Warning($"Cannot {what} profile {profile.UniqueId}: Customize+ does not have it.");
             return false;
-
-        foreach (var prof in Profiles.Skip(profile.Index + 1))
-        {
-            --prof.Index;
         }
 
-        Profiles.RemoveAt(profile.Index);
-
-        if (!profile.IsTemporary)
+        if (!write(profile.UniqueId))
         {
-            _saveService.ImmediateDelete(profile);
-            _event.Invoke(new ProfileChanged.Arguments(ProfileChanged.Type.Deleted, profile, null));
-        }
-        else
-        {
-            _logger.Debug($"Removed temporary profile for {profile.Characters[0].Incognito(null)}");
-
-            _event.Invoke(new ProfileChanged.Arguments(ProfileChanged.Type.TemporaryProfileDeleted, profile, null));
+            _logger.Warning($"Customize+ did not {what} profile {profile.UniqueId} ({_bridge.State}).");
+            return false;
         }
 
+        Refresh(profile.UniqueId);
         return true;
     }
 
-    private void OnTemplateChange(in TemplateChanged.Arguments args)
+    //a failed read leaves the mirror as it is: only a Customize+ that is gone empties it
+    private void Refresh(Guid id)
     {
-        var (type, template, arg3) = args;
-        if (type is not TemplateChanged.Type.Deleted)
+        if (_bridge.TryReadProfile(id, out var data))
+            Publish(data != null ? _mirror.Apply(data) : _mirror.Remove(id));
+        RefreshDefaults();
+    }
+
+    private void RefreshAll()
+        => ApplyList(reload: false);
+
+    private bool ApplyList(bool reload)
+    {
+        if (_bridge.ReadProfiles() is not { } profiles || !_bridge.TryReadDefaults(out var defaults))
+        {
+            _logger.Warning("Reading Customize+'s profiles failed; the list stays as it was.");
+            return false;
+        }
+
+        Publish(_mirror.ApplyAll(profiles, defaults.Default, defaults.DefaultLocalPlayer, reload));
+        return true;
+    }
+
+    private void RefreshDefaults()
+    {
+        if (_bridge.TryReadDefaults(out var defaults))
+            Publish(new ProfileMirror.Result(_mirror.ApplyDefaults(defaults.Default, defaults.DefaultLocalPlayer), false));
+    }
+
+    /// <summary> Once a second: read again what Customize+ changed without an event (its source, its own saves). </summary>
+    private void OnBridgeTick()
+    {
+        if (_bridge.ReadProfileStamps() is not { } live)
             return;
 
-        foreach (var profile in Profiles)
+        var ours = Profiles.Select(p => new CplusStamp(p.UniqueId, p.ModifiedDate, (int)p.Source, p.LiveTemplateIds.Count)).ToList();
+        var (wholeList, items) = CplusStamps.Compare(live, ours);
+        if (wholeList)
         {
-            for (var i = 0; i < profile.Templates.Count; ++i)
+            RefreshAll();
+            return;
+        }
+
+        foreach (var id in items)
+            Refresh(id);
+    }
+
+    private void OnCplusProfileChanged(CplusChange change)
+    {
+        if (change.TypeName == nameof(ProfileChanged.Type.ReloadedAll) || change.ItemId == Guid.Empty)
+        {
+            ApplyList(change.TypeName == nameof(ProfileChanged.Type.ReloadedAll));
+            return;
+        }
+
+        Refresh(change.ItemId);
+    }
+
+    private void OnCplusTreeChanged(bool isProfile)
+    {
+        if (isProfile)
+            RefreshAll();
+    }
+
+    private void Publish(ProfileMirror.Result result)
+    {
+        if (result.TreeChanged)
+        {
+            try
             {
-                if (profile.Templates[i] != template)
-                    continue;
-
-                profile.Templates.RemoveAt(i--);
-
-                _event.Invoke(new ProfileChanged.Arguments(ProfileChanged.Type.RemovedTemplate, profile, template));
-
-                SaveProfile(profile);
-
-                _logger.Debug($"Removed template {template.UniqueId} from {profile.UniqueId} because template was deleted");
+                TreeChanged?.Invoke();
+            }
+            catch (Exception ex)
+            {
+                _logger.Error($"Updating the profile tree failed:\n{ex}");
             }
         }
 
-        return;
+        foreach (var arguments in result.Events)
+        {
+            try
+            {
+                _event.Invoke(arguments);
+            }
+            catch (Exception ex)
+            {
+                _logger.Error($"A ProfileChanged subscriber failed on {arguments.Type}:\n{ex}");
+            }
+        }
+    }
+
+    //a reloaded template list may hold new template objects: build the profiles' lists again from it
+    private void OnTemplateChange(in TemplateChanged.Arguments args)
+    {
+        if (args.Type is TemplateChanged.Type.ReloadedAll)
+        {
+            LoadProfiles();
+            return;
+        }
+
+        //a template that reached our list after its profiles did: they left it out, so they are read again to show it
+        if (args.Type is TemplateChanged.Type.Created && args.Template is { } created)
+            foreach (var id in ProfileMirror.WaitingFor(Profiles, created.UniqueId))
+                Refresh(id);
     }
 
     private void OnReload(in ReloadEvent.Arguments args)
@@ -785,90 +548,5 @@ public partial class ProfileManager : IDisposable
 
         _logger.Debug("Reload event received");
         LoadProfiles();
-    }
-
-
-    private void OnArmatureChange(in ArmatureChanged.Arguments args)
-    {
-        var (type, armature, arg3) = args;
-        if (type == ArmatureChanged.Type.Deleted)
-        {
-            //hack: sending TemporaryProfileDeleted will result in OnArmatureChange being sent
-            //so we need to make sure that we do not end up with endless loop here
-            //the whole reason DeletionReason exists is this
-            if ((ArmatureChanged.DeletionReason)arg3 != ArmatureChanged.DeletionReason.Gone)
-                return;
-
-            var profile = armature!.Profile;
-
-            if (!profile.IsTemporary)
-                return;
-
-            //Do not proceed unless there are no armatures left
-            //because this might be the case of examine window actor being gone.
-            //Profiles for those are shared with the original actor.
-            if (profile.Armatures.Count > 0)
-                return;
-
-            //todo: TemporaryProfileDeleted ends up calling this again, fix this.
-            //DeleteProfile won't allow for infinite loop but this isn't good anyway
-            if (!DeleteProfile(profile))
-                return;
-
-            _logger.Debug($"ProfileManager.OnArmatureChange: Removed unused temporary profile for {profile.Characters[0].Incognito(null)}");
-        }
-    }
-
-    private static void CreateProfileFolder(SaveService service)
-    {
-        var ret = service.FileNames.ProfileDirectory;
-        if (Directory.Exists(ret))
-            return;
-
-        try
-        {
-            Directory.CreateDirectory(ret);
-        }
-        catch (Exception ex)
-        {
-            CustomizePlusPlus.Logger.Error($"Could not create profile directory {ret}:\n{ex}");
-        }
-    }
-
-    /// <summary> Move all files that were discovered to have names not corresponding to their identifier to correct names, if possible. </summary>
-    /// <returns>The number of files that could not be moved.</returns>
-    private int MoveInvalidNames(IEnumerable<(Profile, string)> invalidNames)
-    {
-        var failed = 0;
-        foreach (var (profile, name) in invalidNames)
-        {
-            try
-            {
-                var correctName = _saveService.FileNames.ProfileFile(profile);
-                File.Move(name, correctName, false);
-                _logger.Information($"Moved invalid profile file from {Path.GetFileName(name)} to {Path.GetFileName(correctName)}.");
-            }
-            catch (Exception ex)
-            {
-                ++failed;
-                _logger.Error($"Failed to move invalid profile file from {Path.GetFileName(name)}:\n{ex}");
-            }
-        }
-
-        return failed;
-    }
-
-    /// <summary>
-    /// Create new guid until we find one which isn't used by existing profile
-    /// </summary>
-    /// <returns></returns>
-    private Guid CreateNewGuid()
-    {
-        while (true)
-        {
-            var guid = Guid.NewGuid();
-            if (Profiles.All(d => d.UniqueId != guid))
-                return guid;
-        }
     }
 }

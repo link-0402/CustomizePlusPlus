@@ -1,65 +1,42 @@
-using CustomizePlusPlus.Core.Services;
+using CustomizePlusPlus.Bridge;
+using CustomizePlusPlus.Templates.Data;
 using CustomizePlusPlus.Templates.Events;
-using Dalamud.Interface.ImGuiNotification;
 
 namespace CustomizePlusPlus.Templates;
 
+/// <summary>
+/// The template tree the UI shows: laid out like Customize+'s template tree (<see cref="MirrorTree{T}"/>), with moves and renames
+/// made in it handed to Customize+. Nothing of it is saved by Customize++; folder state (expanded, locked) lasts the session.
+/// </summary>
 public sealed class TemplateFileSystem : BaseFileSystem, IDisposable, IRequiredService
 {
-    private readonly TemplateFileSystemSaver _saver;
+    private readonly TemplateManager _templateManager;
     private readonly TemplateChanged _templateChanged;
+    private readonly MirrorTree<Template> _tree;
 
-    public TemplateFileSystem(LunaLogger log, SaveService saveService, TemplateManager templateManager, TemplateChanged templateChanged)
+    public TemplateFileSystem(LunaLogger log, TemplateManager templateManager, TemplateChanged templateChanged)
         : base("TemplateFileSystem", log, true)
     {
+        _templateManager = templateManager;
         _templateChanged = templateChanged;
-        _saver = new TemplateFileSystemSaver(log, this, saveService, templateManager);
+        _tree = new MirrorTree<Template>(this, log, () => templateManager.Templates, t => t.CplusPath, t => t.Name, templateManager.MoveInTree);
 
-        _saver.Load();
+        _templateManager.TreeChanged += _tree.Reconcile;
         _templateChanged.Subscribe(OnTemplateChanged, TemplateChanged.Priority.TemplateFileSystem);
+        _tree.Reconcile();
     }
 
+    //the tree already holds the node: the manager lays it out before it raises Created
     private void OnTemplateChanged(in TemplateChanged.Arguments arguments)
     {
-        switch (arguments.Type)
-        {
-            case TemplateChanged.Type.ReloadedAll: _saver.Load(); break;
-            case TemplateChanged.Type.Created:
-                var parent = Root;
-                var folder = arguments.Data as string ?? arguments.Template!.Path.Folder;
-                if (folder.Length > 0)
-                    try
-                    {
-                        parent = FindOrCreateAllFolders(folder);
-                    }
-                    catch (Exception ex)
-                    {
-                        CustomizePlusPlus.Messager.NotificationMessage(ex,
-                            $"Could not move template to {folder} because the folder could not be created.",
-                            NotificationType.Error);
-                    }
-
-                var (data, _) = CreateDuplicateDataNode(parent, arguments.Template!.Path.SortName ?? arguments.Template.Name, arguments.Template);
-                Selection.Select(data, true);
-                break;
-            case TemplateChanged.Type.Deleted:
-                if (arguments.Template!.Node is { } node)
-                {
-                    if (node.Selected)
-                        Selection.UnselectAll();
-                    Delete(node);
-                }
-
-                break;
-            case TemplateChanged.Type.Renamed when arguments.Template!.Path.SortName is null:
-                RenameWithDuplicates(arguments.Template.Node!, arguments.Template.Path.GetIntendedName(arguments.Template.Name));
-                break;
-                // TODO: Maybe add path changes?
-        }
+        if (arguments.Type is TemplateChanged.Type.Created && arguments.Template?.Node is { } node)
+            Selection.Select(node, true);
     }
 
     public void Dispose()
     {
+        _templateManager.TreeChanged -= _tree.Reconcile;
         _templateChanged.Unsubscribe(OnTemplateChanged);
+        _tree.Dispose();
     }
 }

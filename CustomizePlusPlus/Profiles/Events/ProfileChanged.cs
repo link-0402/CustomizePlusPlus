@@ -40,8 +40,5 @@ public sealed class ProfileChanged(LunaLogger log)
         ProfileFileSystem = 0,
         DesignHeader = 0,
         ProfilePanel = 0,
-        ArmatureManager = 1,
-        TemplateManager = 2,
-        CustomizePlusPlusLegacyIpc = 3
     }
 }

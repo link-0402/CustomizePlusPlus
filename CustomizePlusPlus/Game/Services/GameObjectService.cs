@@ -1,4 +1,4 @@
-﻿using CustomizePlusPlus.Configuration.Data;
+﻿using CustomizePlusPlus.Bridge;
 using CustomizePlusPlus.GameData.Extensions;
 using Dalamud.Plugin.Services;
 using Penumbra.GameData.Actors;
@@ -13,18 +13,18 @@ public class GameObjectService
     private readonly ActorManager _actorManager;
     private readonly IObjectTable _objectTable;
     private readonly ActorObjectManager _objectManager;
-    private readonly PluginConfiguration _configuration;
+    private readonly CplusSettings _cplusSettings;
 
     public GameObjectService(
         ActorManager actorManager,
         IObjectTable objectTable,
         ActorObjectManager objectManager,
-        PluginConfiguration configuration)
+        CplusSettings cplusSettings)
     {
         _actorManager = actorManager;
         _objectTable = objectTable;
         _objectManager = objectManager;
-        _configuration = configuration;
+        _cplusSettings = cplusSettings;
     }
 
     public ActorIdentifier GetCurrentPlayerActorIdentifier()
@@ -40,14 +40,6 @@ public class GameObjectService
     public string GetCurrentPlayerTargetName()
     {
         return _objectManager.TargetData.Identifier.ToNameWithoutOwnerName();
-    }
-
-    public bool IsActorHasScalableRoot(Actor actor)
-    {
-        if (!actor.Identifier(_actorManager, out var identifier))
-            return false;
-
-        return identifier.IsAllowedForProfiles() || actor == _objectTable.GetObjectAddress(0);
     }
 
     /// <summary>
@@ -117,6 +109,7 @@ public class GameObjectService
     /// Get "true" actor for special actors.
     /// This should be used everywhere where resolving proper actor is crucial for proper profile application
     /// as identifiers returned by object manager with type "Special" need special handling.
+    /// Follows Customize+'s profile application settings, as Customize+ itself does.
     /// </summary>
     public (ActorIdentifier, SpecialResult) GetTrueActorForSpecialTypeActor(ActorIdentifier identifier)
     {
@@ -124,37 +117,37 @@ public class GameObjectService
             return (identifier, SpecialResult.Invalid);
 
         if (_actorManager.ResolvePartyBannerPlayer(identifier.Special, out var id))
-            return _configuration.ProfileApplicationSettings.ApplyInCards ? (id, SpecialResult.PartyBanner) : (identifier, SpecialResult.Invalid);
+            return _cplusSettings[CplusSetting.ApplyInCards] ? (id, SpecialResult.PartyBanner) : (identifier, SpecialResult.Invalid);
 
         if (_actorManager.ResolvePvPBannerPlayer(identifier.Special, out id))
-            return _configuration.ProfileApplicationSettings.ApplyInCards ? (id, SpecialResult.PvPBanner) : (identifier, SpecialResult.Invalid);
+            return _cplusSettings[CplusSetting.ApplyInCards] ? (id, SpecialResult.PvPBanner) : (identifier, SpecialResult.Invalid);
 
         if (_actorManager.ResolveMahjongPlayer(identifier.Special, out id))
-            return _configuration.ProfileApplicationSettings.ApplyInCards ? (id, SpecialResult.Mahjong) : (identifier, SpecialResult.Invalid);
+            return _cplusSettings[CplusSetting.ApplyInCards] ? (id, SpecialResult.Mahjong) : (identifier, SpecialResult.Invalid);
 
         switch (identifier.Special)
         {
             case ScreenActor.GPosePlayer:
                 return (_actorManager.GetCurrentPlayer(), SpecialResult.GPosePlayer);
-            case ScreenActor.CharacterScreen when _configuration.ProfileApplicationSettings.ApplyInCharacterWindow:
+            case ScreenActor.CharacterScreen when _cplusSettings[CplusSetting.ApplyInCharacterWindow]:
                 return (_actorManager.GetCurrentPlayer(), SpecialResult.CharacterScreen);
-            case ScreenActor.FittingRoom when _configuration.ProfileApplicationSettings.ApplyInTryOn:
+            case ScreenActor.FittingRoom when _cplusSettings[CplusSetting.ApplyInTryOn]:
                 return (_actorManager.GetCurrentPlayer(), SpecialResult.FittingRoom);
-            case ScreenActor.DyePreview when _configuration.ProfileApplicationSettings.ApplyInTryOn:
+            case ScreenActor.DyePreview when _cplusSettings[CplusSetting.ApplyInTryOn]:
                 return (_actorManager.GetCurrentPlayer(), SpecialResult.DyePreview);
-            case ScreenActor.Portrait when _configuration.ProfileApplicationSettings.ApplyInCards:
+            case ScreenActor.Portrait when _cplusSettings[CplusSetting.ApplyInCards]:
                 return (_actorManager.GetCurrentPlayer(), SpecialResult.Portrait);
             case ScreenActor.ExamineScreen:
                 {
                     identifier = _actorManager.GetInspectPlayer();
                     if (identifier.IsValid)
-                        return (_configuration.ProfileApplicationSettings.ApplyInInspect ? identifier : ActorIdentifier.Invalid, SpecialResult.Inspect);
+                        return (_cplusSettings[CplusSetting.ApplyInInspect] ? identifier : ActorIdentifier.Invalid, SpecialResult.Inspect);
 
                     identifier = _actorManager.GetCardPlayer();
                     if (identifier.IsValid)
-                        return (_configuration.ProfileApplicationSettings.ApplyInInspect ? identifier : ActorIdentifier.Invalid, SpecialResult.Card);
+                        return (_cplusSettings[CplusSetting.ApplyInInspect] ? identifier : ActorIdentifier.Invalid, SpecialResult.Card);
 
-                    return _configuration.ProfileApplicationSettings.ApplyInTryOn
+                    return _cplusSettings[CplusSetting.ApplyInTryOn]
                         ? (_actorManager.GetGlamourPlayer(), SpecialResult.Glamour) //returns ActorIdentifier.Invalid if player is invalid
                         : (identifier, SpecialResult.Invalid);
                 }

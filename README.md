@@ -1,6 +1,6 @@
 # Customize++
 
-Customize++ is a Dalamud plugin for Final Fantasy XIV that edits your character's bones: scale, rotation and position, per bone, live in game. It is a drop-in replacement for Customize+ and keeps its profiles, templates, commands and IPC, so Glamourer, Brio and sync plugins keep working with it.
+Customize++ is a Dalamud plugin for Final Fantasy XIV that edits your character's bones: scale, rotation and position, per bone, live in game. It is a companion to [Customize+](https://github.com/Aether-Tools/CustomizePlus): Customize+ stays installed and keeps applying, storing and sharing your profiles and templates, so Glamourer, Brio and sync plugins keep working with it, while Customize++ gives you a new editor for them.
 
 Additions over Customize+ include a clickable bone map, an on-screen bone gizmo with a point mode, a glow showing which part of the body a bone moves, multi-bone selection, per-bone edit history with undo and redo, and splitting a profile by body region.
 
@@ -12,7 +12,7 @@ Customize++ is in testing. In Dalamud, open `/xlsettings`, go to **Experimental*
 https://raw.githubusercontent.com/link-0402/DalamudPlugins/main/repo.json
 ```
 
-Then install Customize++ from `/xlplugins`. It uses the same internal name and settings folder as Customize+, so disable or remove Customize+ first; only one of the two can be loaded.
+Then install Customize++ from `/xlplugins`. Customize+ must be installed and enabled as well; Customize++ does nothing without it. Open Customize++ with `/c++` or `/customize++`.
 
 ## Credits and licence
 

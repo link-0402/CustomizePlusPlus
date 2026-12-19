@@ -13,6 +13,7 @@ internal static class CplusMembers
     public const string GameDataAssembly = "Penumbra.GameData";
     public const string StringAssembly   = "Penumbra.String";
     public const string ECommonsAssembly = "ECommonsLite";
+    public const string DalamudAssembly  = "Dalamud";
 
     // Types
     public const string PluginType            = "CustomizePlus.CustomizePlus";
@@ -33,6 +34,8 @@ internal static class CplusMembers
     public const string DataPathType          = "Luna.DataPath";
     public const string FileSystemNodeType    = "Luna.IFileSystemNode";
     public const string FileSystemFolderType  = "Luna.IFileSystemFolder";
+    public const string BaseFileSystemType    = "Luna.BaseFileSystem";
+    public const string FileSystemChangedType = "Luna.FileSystemChanged";
     public const string ActorIdentifierType   = "Penumbra.GameData.Actors.ActorIdentifier";
     public const string ActorManagerType      = "Penumbra.GameData.Actors.ActorManager";
     public const string IdentifierTypeType    = "Penumbra.GameData.Enums.IdentifierType";
@@ -40,9 +43,24 @@ internal static class CplusMembers
     public const string NpcIdType             = "Penumbra.GameData.Structs.NpcId";
     public const string ByteStringType        = "Penumbra.String.ByteString";
     public const string ObjectKindType        = "Dalamud.Game.ClientState.Objects.Enums.ObjectKind";
+    public const string ConfigurationType     = "CustomizePlus.Configuration.Data.PluginConfiguration";
+    public const string HookingServiceType    = "CustomizePlus.Core.Services.HookingService";
+    public const string ArmatureManagerType   = "CustomizePlus.Armatures.Services.ArmatureManager";
+    public const string PcpServiceType        = "CustomizePlus.Core.Services.PcpService";
+    public const string UiBuilderType         = "Dalamud.Interface.IUiBuilder";
+    public const string DoubleModifierType    = "Luna.DoubleModifier";
+    public const string ModifierHotkeyType    = "Luna.ModifierHotkey";
+    public const string VirtualKeyType        = "Dalamud.Game.ClientState.Keys.VirtualKey";
 
-    private const string TemplateChangedArgs = TemplateChangedType + "+Arguments";
-    private const string ProfileChangedArgs  = ProfileChangedType + "+Arguments";
+    private const string UiSettingsType          = ConfigurationType + "+UISettingsEntries";
+    private const string EditorSettingsType      = ConfigurationType + "+EditorConfigurationEntries";
+    private const string CommandSettingsType     = ConfigurationType + "+CommandSettingsEntries";
+    private const string ApplicationSettingsType = ConfigurationType + "+ProfileApplicationSettingsEntries";
+    private const string IntegrationSettingsType = ConfigurationType + "+IntegrationSettingsEntries";
+
+    private const string TemplateChangedArgs   = TemplateChangedType + "+Arguments";
+    private const string ProfileChangedArgs    = ProfileChangedType + "+Arguments";
+    private const string FileSystemChangedArgs = FileSystemChangedType + "+Arguments";
 
     private const string Bool  = "System.Boolean";
     private const string Int   = "System.Int32";
@@ -82,6 +100,8 @@ internal static class CplusMembers
     public static readonly CplusMember TmSetWriteProtection  = Method(CplusAssembly, TemplateManagerType, "SetWriteProtection", Void, TemplateType, Bool);
     public static readonly CplusMember TmModifyBoneTransform = Method(CplusAssembly, TemplateManagerType, "ModifyBoneTransform", Bool, TemplateType, Str, BoneTransformType);
     public static readonly CplusMember TmSetSource           = Method(CplusAssembly, TemplateManagerType, "SetSource", Void, TemplateType, DataSourceType); //internal
+    //sets the target's bones to the source's and saves; ModifyBoneTransform alone changes memory only
+    public static readonly CplusMember TmApplyBoneChangesAndSave = Method(CplusAssembly, TemplateManagerType, "ApplyBoneChangesAndSave", Void, TemplateType, TemplateType);
 
     // ProfileManager
     public static readonly CplusMember PmProfiles                    = Field(CplusAssembly, ProfileManagerType, "Profiles", $"System.Collections.Generic.List<{ProfileType}>");
@@ -123,6 +143,7 @@ internal static class CplusMembers
     public static readonly CplusMember EdSaveChangesAndDisableEditor = Method(CplusAssembly, EditorManagerType, "SaveChangesAndDisableEditor", Void, Bool);
 
     // Template
+    public static readonly CplusMember TemplateNew              = Constructor(CplusAssembly, TemplateType); //a loose template, for its bone dictionary
     public static readonly CplusMember TemplateUniqueId         = Property(CplusAssembly, TemplateType, "UniqueId", Id);
     public static readonly CplusMember TemplateName             = Property(CplusAssembly, TemplateType, "Name", Str);
     public static readonly CplusMember TemplateIsWriteProtected = Property(CplusAssembly, TemplateType, "IsWriteProtected", Bool);
@@ -182,6 +203,11 @@ internal static class CplusMembers
     public static readonly CplusMember NodeIsRoot          = Property(LunaAssembly, FileSystemNodeType, "IsRoot", Bool);
     public static readonly CplusMember TfsRenameAndMove    = Method(CplusAssembly, TemplateFileSystemType, "RenameAndMove", Void, FileSystemNodeType, Str);
     public static readonly CplusMember PfsRenameAndMove    = Method(CplusAssembly, ProfileFileSystemType, "RenameAndMove", Void, FileSystemNodeType, Str);
+    //moves and renames in Customize+'s trees raise no TemplateChanged/ProfileChanged, only the file system's own event
+    public static readonly CplusMember FsChanged           = Field(LunaAssembly, BaseFileSystemType, "Changed", FileSystemChangedType);
+    public static readonly CplusMember FscSubscribe        = Method(LunaAssembly, FileSystemChangedType, "Subscribe", Void, $"Luna.InAction<{FileSystemChangedArgs}>", UInt);
+    public static readonly CplusMember FscUnsubscribe      = Method(LunaAssembly, FileSystemChangedType, "Unsubscribe", Void, $"Luna.InAction<{FileSystemChangedArgs}>");
+    public static readonly CplusMember FscArgsType         = Property(LunaAssembly, FileSystemChangedArgs, "Type", "Luna.FileSystemChangeType");
 
     // ActorIdentifier <-> fields. The ushort at offset 2 is HomeWorld, Index or Retainer depending on Type; Index reads it for all.
     public static readonly CplusMember ActorType           = Field(GameDataAssembly, ActorIdentifierType, "Type", IdentifierTypeType);
@@ -190,6 +216,7 @@ internal static class CplusMembers
     public static readonly CplusMember ActorDataId         = Field(GameDataAssembly, ActorIdentifierType, "DataId", NpcIdType);
     public static readonly CplusMember ActorPlayerName     = Field(GameDataAssembly, ActorIdentifierType, "PlayerName", ByteStringType);
     public static readonly CplusMember ActorIsValid        = Property(GameDataAssembly, ActorIdentifierType, "IsValid", Bool);
+    public static readonly CplusMember ActorCreatePermanent = Method(GameDataAssembly, ActorIdentifierType, "CreatePermanent", ActorIdentifierType); //owns its name, as Customize+ keeps it
     public static readonly CplusMember ObjectIndexValue    = Field(GameDataAssembly, ObjectIndexType, "Index", UShort);
     public static readonly CplusMember NpcIdValue          = Field(GameDataAssembly, NpcIdType, "Id", UInt);
     public static readonly CplusMember NpcIdNew            = Constructor(GameDataAssembly, NpcIdType, UInt);
@@ -199,18 +226,62 @@ internal static class CplusMembers
         IdentifierTypeType, ByteStringType, UShort, ObjectKindType, NpcIdType);
     public static readonly CplusMember AmGetCurrentPlayer  = Method(GameDataAssembly, ActorManagerType, "GetCurrentPlayer", ActorIdentifierType);
 
+    // Customize+'s settings, as its settings tab (SettingsTab) shows them, and the calls that tab makes after a change
+    public static readonly CplusMember Configuration      = Type(CplusAssembly, ConfigurationType);
+    public static readonly CplusMember HookingService     = Type(CplusAssembly, HookingServiceType);
+    public static readonly CplusMember ArmatureManager    = Type(CplusAssembly, ArmatureManagerType);
+    public static readonly CplusMember PcpService         = Type(CplusAssembly, PcpServiceType);
+    public static readonly CplusMember UiBuilder          = Type(DalamudAssembly, UiBuilderType); //Customize+'s own, from its provider
+    public static readonly CplusMember CfgPluginEnabled        = Property(CplusAssembly, ConfigurationType, "PluginEnabled", Bool, writable: true);
+    public static readonly CplusMember CfgDebuggingModeEnabled = Property(CplusAssembly, ConfigurationType, "DebuggingModeEnabled", Bool, writable: true);
+    public static readonly CplusMember CfgUiSettings           = Property(CplusAssembly, ConfigurationType, "UISettings", UiSettingsType);
+    public static readonly CplusMember CfgEditorSettings       = Property(CplusAssembly, ConfigurationType, "EditorConfiguration", EditorSettingsType);
+    public static readonly CplusMember CfgCommandSettings      = Property(CplusAssembly, ConfigurationType, "CommandSettings", CommandSettingsType);
+    public static readonly CplusMember CfgApplicationSettings  = Property(CplusAssembly, ConfigurationType, "ProfileApplicationSettings", ApplicationSettingsType);
+    public static readonly CplusMember CfgIntegrationSettings  = Property(CplusAssembly, ConfigurationType, "IntegrationSettings", IntegrationSettingsType);
+    public static readonly CplusMember CfgSave                 = Method(CplusAssembly, ConfigurationType, "Save", Void);
+    public static readonly CplusMember UiOpenWindowAtStart      = Property(CplusAssembly, UiSettingsType, "OpenWindowAtStart", Bool, writable: true);
+    public static readonly CplusMember UiHideWindowInCutscene   = Property(CplusAssembly, UiSettingsType, "HideWindowInCutscene", Bool, writable: true);
+    public static readonly CplusMember UiHideWindowWhenUiHidden = Property(CplusAssembly, UiSettingsType, "HideWindowWhenUiHidden", Bool, writable: true);
+    public static readonly CplusMember UiHideWindowInGPose      = Property(CplusAssembly, UiSettingsType, "HideWindowInGPose", Bool, writable: true);
+    public static readonly CplusMember UiFoldersDefaultOpen     = Property(CplusAssembly, UiSettingsType, "FoldersDefaultOpen", Bool, writable: true);
+    public static readonly CplusMember UiDeleteModifier         = Property(CplusAssembly, UiSettingsType, "DeleteModifier", DoubleModifierType, writable: true);
+    public static readonly CplusMember EdcSetPreviewOnLogin     = Property(CplusAssembly, EditorSettingsType, "SetPreviewToCurrentCharacterOnLogin", Bool, writable: true);
+    public static readonly CplusMember EdcRootPositionEditing   = Property(CplusAssembly, EditorSettingsType, "RootPositionEditingEnabled", Bool, writable: true);
+    public static readonly CplusMember CmdPrintSuccessMessages  = Property(CplusAssembly, CommandSettingsType, "PrintSuccessMessages", Bool, writable: true);
+    public static readonly CplusMember AppInCharacterWindow     = Property(CplusAssembly, ApplicationSettingsType, "ApplyInCharacterWindow", Bool, writable: true);
+    public static readonly CplusMember AppInTryOn               = Property(CplusAssembly, ApplicationSettingsType, "ApplyInTryOn", Bool, writable: true);
+    public static readonly CplusMember AppInCards               = Property(CplusAssembly, ApplicationSettingsType, "ApplyInCards", Bool, writable: true);
+    public static readonly CplusMember AppInInspect             = Property(CplusAssembly, ApplicationSettingsType, "ApplyInInspect", Bool, writable: true);
+    public static readonly CplusMember AppInLobby               = Property(CplusAssembly, ApplicationSettingsType, "ApplyInLobby", Bool, writable: true);
+    public static readonly CplusMember IntPcpEnabled            = Property(CplusAssembly, IntegrationSettingsType, "PenumbraPCPIntegrationEnabled", Bool, writable: true);
+    public static readonly CplusMember HkReloadHooks            = Method(CplusAssembly, HookingServiceType, "ReloadHooks", Void);
+    public static readonly CplusMember AmRebindAllArmatures     = Method(CplusAssembly, ArmatureManagerType, "RebindAllArmatures", Void);
+    public static readonly CplusMember PcpSetEnabled            = Method(CplusAssembly, PcpServiceType, "SetEnabled", Void, Bool);
+    public static readonly CplusMember PcpDeleteData            = Method(CplusAssembly, PcpServiceType, "DeletePCPData", Void);
+    public static readonly CplusMember UbDisableCutsceneUiHide  = Property(DalamudAssembly, UiBuilderType, "DisableCutsceneUiHide", Bool, writable: true);
+    public static readonly CplusMember UbDisableUserUiHide      = Property(DalamudAssembly, UiBuilderType, "DisableUserUiHide", Bool, writable: true);
+    public static readonly CplusMember UbDisableGposeUiHide     = Property(DalamudAssembly, UiBuilderType, "DisableGposeUiHide", Bool, writable: true);
+    //Customize+'s copy of Luna: its DoubleModifier is not ours, so it is taken apart into Dalamud's VirtualKeys and built again
+    public static readonly CplusMember DoubleModifierNew        = Constructor(LunaAssembly, DoubleModifierType, ModifierHotkeyType, ModifierHotkeyType);
+    public static readonly CplusMember DoubleModifierFirst      = Property(LunaAssembly, DoubleModifierType, "Modifier1", ModifierHotkeyType);
+    public static readonly CplusMember DoubleModifierSecond     = Property(LunaAssembly, DoubleModifierType, "Modifier2", ModifierHotkeyType);
+    public static readonly CplusMember ModifierHotkeyNew        = Constructor(LunaAssembly, ModifierHotkeyType, VirtualKeyType);
+    public static readonly CplusMember ModifierHotkeyKey        = Field(LunaAssembly, ModifierHotkeyType, "Modifier", VirtualKeyType);
+
     /// <summary> The whole table, as bound by <see cref="CplusBinder"/>. </summary>
     public static readonly IReadOnlyList<CplusMember> All =
     [
         ECommonsInstance, PluginServices, ServiceManagerProvider,
         TemplateManager, ProfileManager, EditorManager, TemplateFileSystem, ProfileFileSystem, TemplateChanged, ProfileChanged, ActorManager,
         TmTemplates, TmGetTemplate, TmCreateWithBones, TmCreate, TmClone, TmRename, TmDelete, TmSetWriteProtection, TmModifyBoneTransform, TmSetSource,
+        TmApplyBoneChangesAndSave,
         PmProfiles, PmDefaultProfile, PmDefaultLocalPlayerProfile, PmCreate, PmClone, PmRename, PmDelete, PmSetEnabled, PmSetPriority,
         PmSetWriteProtection, PmAddCharacter, PmDeleteCharacter, PmAddTemplate, PmChangeTemplate, PmDeleteTemplate, PmMoveTemplate,
         PmToggleTemplate, PmEnableTemplate, PmDisableTemplate, PmSetDefaultProfile, PmSetDefaultLocalPlayerProfile, PmSetSource,
         EdIsEditorActive, EdIsEditorPaused, EdHasChanges, EdIsCharacterFound, EdCurrentlyEditedTemplate, EdCurrentlyEditedTemplateId,
         EdEditorProfile, EdCharacter, EdEnableEditor, EdDisableEditor, EdChangeEditorCharacter, EdModifyBoneTransform, EdSaveChangesAndDisableEditor,
-        TemplateUniqueId, TemplateName, TemplateIsWriteProtected, TemplateSource, TemplateCreationDate, TemplateModifiedDate, TemplateBones,
+        TemplateNew, TemplateUniqueId, TemplateName, TemplateIsWriteProtected, TemplateSource, TemplateCreationDate, TemplateModifiedDate, TemplateBones,
         TemplatePath, TemplateNode,
         ProfileUniqueId, ProfileName, ProfileEnabled, ProfilePriority, ProfileProfileType, ProfileIsWriteProtected, ProfileIsTemporary,
         ProfileSource, ProfileCreationDate, ProfileModifiedDate, ProfileTemplates, ProfileDisabledTemplates, ProfileCharacters, ProfilePath,
@@ -219,8 +290,18 @@ internal static class CplusMembers
         BonePropagateScale, BoneChildScalingIndependent,
         TcSubscribe, TcUnsubscribe, TcArgsType, TcArgsTemplate, TcArgsData, PcSubscribe, PcUnsubscribe, PcArgsType, PcArgsProfile, PcArgsData,
         DataPathCurrentPath, DataPathFolder, DataPathSortName, NodeFullPath, NodeParent, NodeIsRoot, TfsRenameAndMove, PfsRenameAndMove,
-        ActorType, ActorKind, ActorIndex, ActorDataId, ActorPlayerName, ActorIsValid, ObjectIndexValue, NpcIdValue, NpcIdNew,
+        FsChanged, FscSubscribe, FscUnsubscribe, FscArgsType,
+        ActorType, ActorKind, ActorIndex, ActorDataId, ActorPlayerName, ActorIsValid, ActorCreatePermanent, ObjectIndexValue, NpcIdValue, NpcIdNew,
         ByteStringToString, ByteStringFromString, AmCreateIndividual, AmGetCurrentPlayer,
+        Configuration, HookingService, ArmatureManager, PcpService, UiBuilder,
+        CfgPluginEnabled, CfgDebuggingModeEnabled, CfgUiSettings, CfgEditorSettings, CfgCommandSettings, CfgApplicationSettings,
+        CfgIntegrationSettings, CfgSave,
+        UiOpenWindowAtStart, UiHideWindowInCutscene, UiHideWindowWhenUiHidden, UiHideWindowInGPose, UiFoldersDefaultOpen, UiDeleteModifier,
+        EdcSetPreviewOnLogin, EdcRootPositionEditing, CmdPrintSuccessMessages,
+        AppInCharacterWindow, AppInTryOn, AppInCards, AppInInspect, AppInLobby, IntPcpEnabled,
+        HkReloadHooks, AmRebindAllArmatures, PcpSetEnabled, PcpDeleteData,
+        UbDisableCutsceneUiHide, UbDisableUserUiHide, UbDisableGposeUiHide,
+        DoubleModifierNew, DoubleModifierFirst, DoubleModifierSecond, ModifierHotkeyNew, ModifierHotkeyKey,
     ];
 
     private static CplusMember Type(string assembly, string type)

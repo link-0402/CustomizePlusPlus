@@ -1,4 +1,5 @@
 using System.Collections;
+using Dalamud.Game.ClientState.Keys;
 using M = CustomizePlusPlus.Bridge.CplusMembers;
 
 namespace CustomizePlusPlus.Bridge;
@@ -15,13 +16,40 @@ internal sealed class CplusReader(CplusBinding binding)
     public List<CplusProfileData> ReadProfiles(object profileManager)
         => Items(binding.Get(M.PmProfiles, profileManager)).Select(ReadProfile).ToList();
 
+    public List<CplusStamp> ReadTemplateStamps(object templateManager)
+        => Items(binding.Get(M.TmTemplates, templateManager)).Select(t => new CplusStamp((Guid)binding.Get(M.TemplateUniqueId, t)!,
+            (DateTimeOffset)binding.Get(M.TemplateModifiedDate, t)!, Convert.ToInt32(binding.Get(M.TemplateSource, t)),
+            BoneCount(binding.Get(M.TemplateBones, t)))).ToList();
+
+    /// <summary> The bones <see cref="ReadBones"/> reads from a template's bone dictionary: its entries that aren't null. </summary>
+    internal static int BoneCount(object? bones)
+    {
+        var count = 0;
+        if (bones is IDictionary source)
+        {
+            foreach (DictionaryEntry entry in source)
+            {
+                if (entry.Value != null)
+                    ++count;
+            }
+        }
+
+        return count;
+    }
+
+    public List<CplusStamp> ReadProfileStamps(object profileManager)
+        => Items(binding.Get(M.PmProfiles, profileManager)).Select(p => new CplusStamp((Guid)binding.Get(M.ProfileUniqueId, p)!,
+            (DateTimeOffset)binding.Get(M.ProfileModifiedDate, p)!, Convert.ToInt32(binding.Get(M.ProfileSource, p)),
+            (binding.Get(M.ProfileTemplates, p) as ICollection)?.Count ?? 0)).ToList();
+
     public Guid? ReadDefaultProfileId(object profileManager)
         => ProfileId(binding.Get(M.PmDefaultProfile, profileManager));
 
     public Guid? ReadDefaultLocalPlayerProfileId(object profileManager)
         => ProfileId(binding.Get(M.PmDefaultLocalPlayerProfile, profileManager));
 
-    public CplusTemplateData ReadTemplate(object template)
+    /// <summary> A template's bones; also of one outside the template list, such as the editor's copy. </summary>
+    public Dictionary<string, CplusBoneData> ReadBones(object template)
     {
         var bones = new Dictionary<string, CplusBoneData>();
         if (binding.Get(M.TemplateBones, template) is IDictionary source)
@@ -33,6 +61,12 @@ internal sealed class CplusReader(CplusBinding binding)
             }
         }
 
+        return bones;
+    }
+
+    public CplusTemplateData ReadTemplate(object template)
+    {
+        var bones = ReadBones(template);
         var (fullPath, folder) = ReadPath(template, M.TemplatePath, M.TemplateNode);
         return new CplusTemplateData(
             (Guid)binding.Get(M.TemplateUniqueId, template)!,
@@ -122,6 +156,19 @@ internal sealed class CplusReader(CplusBinding binding)
         identifier = binding.Call(M.AmCreateIndividual, actorManager, actor.Type, name, actor.Value, actor.Kind, dataId)!;
         return (bool)binding.Get(M.ActorIsValid, identifier)!;
     }
+
+    /// <summary> Customize+'s Luna <c>DoubleModifier</c> as ours: the same two Dalamud virtual keys. </summary>
+    public DoubleModifier ReadDoubleModifier(object modifier)
+        => new(ReadModifierKey(binding.Get(M.DoubleModifierFirst, modifier)!), ReadModifierKey(binding.Get(M.DoubleModifierSecond, modifier)!));
+
+    /// <summary> Ours as Customize+'s Luna <c>DoubleModifier</c>. </summary>
+    public object ToDoubleModifier(DoubleModifier modifier)
+        => binding.New(M.DoubleModifierNew, binding.New(M.ModifierHotkeyNew, (int)modifier.Modifier1.Modifier),
+            binding.New(M.ModifierHotkeyNew, (int)modifier.Modifier2.Modifier));
+
+    //VirtualKey is Dalamud's, which Customize+ shares with us in game; read as its number all the same
+    private ModifierHotkey ReadModifierKey(object hotkey)
+        => new((VirtualKey)Convert.ToInt32(binding.Get(M.ModifierHotkeyKey, hotkey)));
 
     private Guid? ProfileId(object? profile)
         => profile == null ? null : (Guid)binding.Get(M.ProfileUniqueId, profile)!;

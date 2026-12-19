@@ -32,7 +32,7 @@ internal sealed class CplusLocator
     { }
 
     /// <param name="contexts"> The load contexts to search. </param>
-    /// <param name="ownContext"> Skipped while searching: ours, which may hold an assembly of the same name. </param>
+    /// <param name="ownContext"> Skipped while searching: ours, which never holds Customize+ (a dev build of the old fork could). </param>
     /// <param name="isLoaded"> Checked first; while false, nothing is searched. Null: always true. </param>
     internal CplusLocator(Func<IEnumerable<AssemblyLoadContext>> contexts, AssemblyLoadContext? ownContext, Func<bool>? isLoaded = null)
     {
@@ -183,10 +183,9 @@ internal sealed class CplusLocator
         }
     }
 
-    //an entry other than ours (which still shares the InternalName) that Dalamud reports loaded
+    //Customize++ has its own InternalName, so any loaded CustomizePlus entry is Customize+
     private static bool IsCustomizePlusLoaded(IDalamudPluginInterface pluginInterface)
-        => pluginInterface.InstalledPlugins.Any(p
-            => p.InternalName == CplusMembers.CplusAssembly && p.IsLoaded && p.Name != pluginInterface.Manifest.Name);
+        => pluginInterface.InstalledPlugins.Any(p => p.InternalName == CplusMembers.CplusAssembly && p.IsLoaded);
 
     private bool SafeIsLoaded()
     {

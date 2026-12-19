@@ -57,3 +57,24 @@ internal sealed record CplusProfileData(
     string FullPath,
     string FolderPath,
     IReadOnlyList<CplusTemplateData>? TemporaryTemplates);
+
+/// <summary>
+/// What Customize+ changes in a template or profile without an event, cheap to read for every item: the modified date (its own
+/// saves), the source, and the bone (template) or template (profile) count, which drops when it prunes bones that edit nothing.
+/// </summary>
+internal readonly record struct CplusStamp(Guid Id, DateTimeOffset ModifiedDate, int Source, int Count);
+
+internal static class CplusStamps
+{
+    /// <summary>
+    /// What the mirror (<paramref name="ours"/>) must read again to match <paramref name="live"/>: the whole list when the ids or
+    /// their order differ, else the items whose stamp differs.
+    /// </summary>
+    public static (bool WholeList, List<Guid> Items) Compare(IReadOnlyList<CplusStamp> live, IReadOnlyList<CplusStamp> ours)
+    {
+        if (live.Count != ours.Count || live.Where((stamp, i) => stamp.Id != ours[i].Id).Any())
+            return (true, []);
+
+        return (false, live.Where((stamp, i) => stamp != ours[i]).Select(stamp => stamp.Id).ToList());
+    }
+}

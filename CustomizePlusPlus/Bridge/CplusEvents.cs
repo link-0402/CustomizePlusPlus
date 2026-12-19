@@ -15,9 +15,13 @@ internal readonly record struct CplusChange(int Type, string TypeName, Guid Item
 /// The handlers are built as Customize+'s own <c>Luna.InAction&lt;Arguments&gt;</c> delegates with expression trees and subscribed at
 /// the lowest priority, so they run after Customize+'s own handlers (file system, profile clean-up). Raised on whatever thread
 /// Customize+ fires on, normally the framework thread. Our handlers never throw into Customize+ (its event rethrows).
+/// Optionally also forwards structural changes of Customize+'s two folder trees (<see cref="TreeChanged"/>).
 /// </summary>
 internal sealed class CplusEvents : IDisposable
 {
+    //the tree changes that move or rename items; selection, expansion, locks and colours don't
+    private static readonly HashSet<string> TreeChangeTypes = ["ObjectRenamed", "ObjectMoved", "FolderMerged", "PartialMerge", "Reload"];
+
     private readonly CplusBinding _binding;
     private readonly Action<string, Exception>? _onError;
     private readonly List<(CplusMember Unsubscribe, object Event, Delegate Handler)> _subscriptions = [];
@@ -25,14 +29,21 @@ internal sealed class CplusEvents : IDisposable
     /// <param name="templateChanged"> Customize+'s live <c>TemplateChanged</c> service. </param>
     /// <param name="profileChanged"> Customize+'s live <c>ProfileChanged</c> service. </param>
     /// <param name="onError"> Gets exceptions thrown while forwarding (ours or a subscriber's). </param>
-    public CplusEvents(CplusBinding binding, object templateChanged, object profileChanged, Action<string, Exception>? onError = null)
+    /// <param name="templateFileSystem"> Customize+'s live <c>TemplateFileSystem</c>, for <see cref="TreeChanged"/>; optional. </param>
+    /// <param name="profileFileSystem"> Customize+'s live <c>ProfileFileSystem</c>, for <see cref="TreeChanged"/>; optional. </param>
+    public CplusEvents(CplusBinding binding, object templateChanged, object profileChanged, Action<string, Exception>? onError = null,
+        object? templateFileSystem = null, object? profileFileSystem = null)
     {
         _binding = binding;
         _onError = onError;
         try
         {
-            Subscribe(templateChanged, M.TcSubscribe, M.TcUnsubscribe, false);
-            Subscribe(profileChanged, M.PcSubscribe, M.PcUnsubscribe, true);
+            Subscribe(templateChanged, M.TcSubscribe, M.TcUnsubscribe, Source.Template);
+            Subscribe(profileChanged, M.PcSubscribe, M.PcUnsubscribe, Source.Profile);
+            if (templateFileSystem != null)
+                Subscribe(_binding.Get(M.FsChanged, templateFileSystem)!, M.FscSubscribe, M.FscUnsubscribe, Source.TemplateTree);
+            if (profileFileSystem != null)
+                Subscribe(_binding.Get(M.FsChanged, profileFileSystem)!, M.FscSubscribe, M.FscUnsubscribe, Source.ProfileTree);
         }
         catch
         {
@@ -44,6 +55,17 @@ internal sealed class CplusEvents : IDisposable
     public event Action<CplusChange>? TemplateChanged;
 
     public event Action<CplusChange>? ProfileChanged;
+
+    /// <summary> A folder tree moved or renamed something; true for the profile tree. The event can't say which items, so re-read the paths. </summary>
+    public event Action<bool>? TreeChanged;
+
+    private enum Source
+    {
+        Template,
+        Profile,
+        TemplateTree,
+        ProfileTree,
+    }
 
     public void Dispose()
     {
@@ -63,28 +85,37 @@ internal sealed class CplusEvents : IDisposable
         _subscriptions.Clear();
     }
 
-    private void Subscribe(object @event, CplusMember subscribe, CplusMember unsubscribe, bool isProfile)
+    private void Subscribe(object @event, CplusMember subscribe, CplusMember unsubscribe, Source source)
     {
         var parameters = ((MethodInfo)_binding.MemberOf(subscribe)).GetParameters();
-        var handler = BuildHandler(parameters[0].ParameterType, isProfile);
-        var lowest = Enum.ToObject(parameters[1].ParameterType, int.MinValue);
+        var handler = BuildHandler(parameters[0].ParameterType, source);
+        var priorityType = parameters[1].ParameterType;
+        //last in line: Luna runs the highest priority first
+        var lowest = priorityType.IsEnum ? Enum.ToObject(priorityType, int.MinValue) : Convert.ChangeType(0, priorityType);
         _binding.Call(subscribe, @event, handler, lowest);
         _subscriptions.Add((unsubscribe, @event, handler));
     }
 
-    //(in Arguments arguments) => this.OnChanged(isProfile, (object)arguments)
-    private Delegate BuildHandler(Type delegateType, bool isProfile)
+    //(in Arguments arguments) => this.OnChanged(source, (object)arguments)
+    private Delegate BuildHandler(Type delegateType, Source source)
     {
         var argumentsType = delegateType.GetMethod("Invoke")!.GetParameters()[0].ParameterType; //Arguments&
         var arguments = Expression.Parameter(argumentsType, "arguments");
         var onChanged = typeof(CplusEvents).GetMethod(nameof(OnChanged), BindingFlags.NonPublic | BindingFlags.Instance)!;
-        var body = Expression.Call(Expression.Constant(this), onChanged, Expression.Constant(isProfile),
+        var body = Expression.Call(Expression.Constant(this), onChanged, Expression.Constant(source),
             Expression.Convert(arguments, typeof(object)));
         return Expression.Lambda(delegateType, body, arguments).Compile();
     }
 
-    private void OnChanged(bool isProfile, object arguments)
+    private void OnChanged(Source source, object arguments)
     {
+        if (source is Source.TemplateTree or Source.ProfileTree)
+        {
+            OnTreeChanged(source == Source.ProfileTree, arguments);
+            return;
+        }
+
+        var isProfile = source == Source.Profile;
         var name = isProfile ? "ProfileChanged" : "TemplateChanged";
         CplusChange change;
         try
@@ -106,6 +137,33 @@ internal sealed class CplusEvents : IDisposable
             try
             {
                 ((Action<CplusChange>)subscriber)(change);
+            }
+            catch (Exception ex)
+            {
+                ReportError($"A subscriber of the forwarded {name} event failed", ex);
+            }
+        }
+    }
+
+    private void OnTreeChanged(bool isProfile, object arguments)
+    {
+        var name = isProfile ? "ProfileFileSystem.Changed" : "TemplateFileSystem.Changed";
+        try
+        {
+            if (!TreeChangeTypes.Contains(_binding.Get(M.FscArgsType, arguments)?.ToString() ?? string.Empty))
+                return;
+        }
+        catch (Exception ex)
+        {
+            ReportError($"Reading a Customize+ {name} event failed", ex);
+            return;
+        }
+
+        foreach (var subscriber in TreeChanged?.GetInvocationList() ?? [])
+        {
+            try
+            {
+                ((Action<bool>)subscriber)(isProfile);
             }
             catch (Exception ex)
             {

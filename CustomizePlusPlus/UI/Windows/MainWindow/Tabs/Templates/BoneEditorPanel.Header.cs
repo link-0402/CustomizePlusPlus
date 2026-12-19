@@ -172,9 +172,9 @@ public partial class BoneEditorPanel
             mode = OverlayBoneFilterMode.All;
 
         //one entry per area the preview character actually has bones in
-        if (_editorManager.IsEditorActive && _editorManager.EditorProfile != null && _editorManager.EditorProfile.Armatures.Count > 0)
+        if (_editorManager.PreviewArmature is { } armature)
         {
-            var families = _editorManager.EditorProfile.Armatures[0].GetAllBones()
+            var families = armature.GetAllBones()
                 .Select(x => BoneData.GetBoneFamily(x.BoneName))
                 .Where(x => x != BoneData.BoneFamily.Root)
                 .Distinct()

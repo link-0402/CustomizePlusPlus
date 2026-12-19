@@ -1,21 +1,15 @@
 ﻿using Dalamud.Plugin;
-using Dalamud.Plugin.Ipc.Exceptions;
-using Newtonsoft.Json.Linq;
 using Penumbra.Api.IpcSubscribers;
 
 namespace CustomizePlusPlus.Interop.Ipc;
 
-public sealed class PenumbraIpcHandler : IIpcSubscriber
+/// <summary> Penumbra's resource paths of a game object, for the bone influence glow. Customize+ does the PCP integration itself. </summary>
+public sealed class PenumbraIpcHandler : IDisposable
 {
     private readonly Logger _log;
     private readonly ApiVersion _version;
     private readonly IDalamudPluginInterface _pluginInterface;
 
-    private readonly EventSubscriber<JObject, ushort, string> _pcpCreated;
-    private readonly EventSubscriber<JObject, string, Guid> _pcpParsed;
-
-    private RegisterSettingsSection? _registerSettingsSection;
-    private UnregisterSettingsSection? _unregisterSettingsSection;
     private GetGameObjectResourcePaths? _getGameObjectResourcePaths;
     private ResolveGameObjectPath? _resolveGameObjectPath;
 
@@ -38,28 +32,11 @@ public sealed class PenumbraIpcHandler : IIpcSubscriber
         _version = new ApiVersion(pi);
         _pluginInterface = pi;
 
-        _pcpCreated = CreatingPcp.Subscriber(pi);
-        _pcpParsed = ParsingPcp.Subscriber(pi);
-
         _penumbraInit = Initialized.Subscriber(pi, Initialize);
         _penumbraDisp = Disposed.Subscriber(pi, Disable);
 
         Initialize();
     }
-
-    public event Action<JObject, ushort, string> PcpCreated
-    {
-        add => _pcpCreated.Event += value;
-        remove => _pcpCreated.Event -= value;
-    }
-
-    public event Action<JObject, string, Guid> PcpParsed
-    {
-        add => _pcpParsed.Event += value;
-        remove => _pcpParsed.Event -= value;
-    }
-
-    public event Action? DrawSettingsSection;
 
     public bool CheckApiVersion()
     {
@@ -92,15 +69,8 @@ public sealed class PenumbraIpcHandler : IIpcSubscriber
             return;
 
         _available = true;
-        _pcpCreated.Enable();
-        _pcpParsed.Enable();
-
-        _registerSettingsSection = new RegisterSettingsSection(_pluginInterface);
-        _unregisterSettingsSection = new UnregisterSettingsSection(_pluginInterface);
         _getGameObjectResourcePaths = new GetGameObjectResourcePaths(_pluginInterface);
         _resolveGameObjectPath = new ResolveGameObjectPath(_pluginInterface);
-
-        _registerSettingsSection.Invoke(DrawSettings);
 
         _log.Information($"Penumbra IPC initialized. Version {CurrentMajor}.{CurrentMinor}.");
     }
@@ -111,24 +81,6 @@ public sealed class PenumbraIpcHandler : IIpcSubscriber
             return;
 
         _available = false;
-        _pcpCreated.Disable();
-        _pcpParsed.Disable();
-
-        try
-        {
-            _unregisterSettingsSection?.Invoke(DrawSettings);
-        }
-        catch (IpcNotReadyError ex)
-        {
-            //it's fine if this isn't available, this might be called AFTER penumbra has been unloaded.
-        }
-        catch (Exception ex)
-        {
-            throw;
-        }
-
-        _registerSettingsSection = null;
-        _unregisterSettingsSection = null;
         _getGameObjectResourcePaths = null;
         _resolveGameObjectPath = null;
 
@@ -176,14 +128,9 @@ public sealed class PenumbraIpcHandler : IIpcSubscriber
     public void Dispose()
     {
         Disable();
-        _pcpCreated.Dispose();
-        _pcpParsed.Dispose();
         _penumbraInit.Dispose();
         _penumbraDisp.Dispose();
 
         _log.Information("Penumbra IPC disposed.");
     }
-
-    private void DrawSettings()
-        => DrawSettingsSection?.Invoke();
 }

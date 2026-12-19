@@ -1,25 +1,31 @@
-using CustomizePlusPlus.Configuration.Data;
+using CustomizePlusPlus.Armatures.Data;
+using CustomizePlusPlus.Armatures.Services;
+using CustomizePlusPlus.Bridge;
 using CustomizePlusPlus.Core.Data;
-using CustomizePlusPlus.Game.Services;
-using CustomizePlusPlus.GameData.Extensions;
-using CustomizePlusPlus.Profiles.Data;
-using CustomizePlusPlus.Profiles.Enums;
 using CustomizePlusPlus.Templates.Data;
 using CustomizePlusPlus.Templates.Events;
 using Dalamud.Plugin.Services;
-using Penumbra.GameData.Actors;
 using System.Collections.Immutable;
 
 namespace CustomizePlusPlus.Templates;
 
+/// <summary>
+/// The bone editor. It edits a working copy of the template (history, edit log, mirror mode, linked scale are all ours) and
+/// uses Customize+'s own editor as the preview: Customize+ shows the edit on the own character, above every profile, gets
+/// each frame the bones that changed, and saves. Our editor ends whenever Customize+'s does.
+/// </summary>
 public class TemplateEditorManager : IDisposable
 {
     private readonly TemplateChanged _event;
     private readonly Logger _logger;
-    private readonly GameObjectService _gameObjectService;
     private readonly TemplateManager _templateManager;
     private readonly IClientState _clientState;
+    private readonly CplusBridge _bridge;
+    private readonly ICplusEditor _cplusEditor;
+    private readonly IFramework _framework;
+    private readonly PreviewSkeleton _previewSkeleton;
     private readonly TemplateEditorHistory _history = new();
+    private readonly CplusEditorSession _session;
     private TemplateEditorSnapshot? _sessionBaseline;
 
     //per-bone edit logs of the session, and the bone states they were last brought up to date with
@@ -32,9 +38,11 @@ public class TemplateEditorManager : IDisposable
     private Template _currentlyEditedTemplateOriginal;
 
     /// <summary>
-    /// Internal profile for the editor
+    /// The own character's read-only skeleton while the editor is active, for the overlay, map and bone list; null otherwise or
+    /// before the character's skeleton was read. Bone values come from <see cref="CurrentlyEditedTemplate"/>, not from it.
     /// </summary>
-    public Profile EditorProfile { get; private set; }
+    public Armature? PreviewArmature
+        => IsEditorActive ? _previewSkeleton.Armature : null;
 
     /// <summary>
     /// Original ID of the template which is currently being edited
@@ -49,10 +57,30 @@ public class TemplateEditorManager : IDisposable
     public bool IsEditorActive { get; private set; }
 
     /// <summary>
-    /// Is editor currently paused? Happens automatically when editor is not compatible with the current game state.
-    /// Keeps editor state frozen and prevents any changes to it, also sets editor profile as disabled.
+    /// Is editor currently paused? Customize+'s editor is, when it is not compatible with the current game state.
+    /// Keeps editor state frozen and prevents any changes to it.
     /// </summary>
-    public bool IsEditorPaused { get; private set; }
+    public bool IsEditorPaused
+        => IsEditorActive && _session.State.IsPaused;
+
+    /// <summary> Why the last start of the editor failed, null once it started. </summary>
+    public string? LastStartFailure { get; private set; }
+
+    /// <summary> Why the last save was refused or lost, null after one that worked. </summary>
+    public string? LastSaveFailure { get; private set; }
+
+    private readonly HeldEditsStore _held = new();
+
+    /// <summary>
+    /// The unsaved edits of the sessions Customize+ ended from outside, one per template, until <see cref="ResumeHeldEdits"/>,
+    /// <see cref="DiscardHeldEdits"/> or a save on the template.
+    /// </summary>
+    public IReadOnlyCollection<HeldEdits> AllHeldEdits
+        => _held.All;
+
+    /// <summary> The held edits of <paramref name="templateId"/>, null if none. </summary>
+    public HeldEdits? HeldEditsOf(Guid templateId)
+        => _held.Of(templateId);
 
     /// <summary>
     /// Indicates if there are any changes in current editing session or not
@@ -64,162 +92,341 @@ public class TemplateEditorManager : IDisposable
     public bool CanRedo => IsEditorActive && !IsEditorPaused && _history.CanRedo;
 
     /// <summary>
-    /// Name of the preview character for the editor
-    /// </summary>
-    public ActorIdentifier Character => EditorProfile.Characters[0];
-
-    /// <summary>
-    /// Checks if preview character exists at the time of call
+    /// Whether Customize+ finds its editor's preview character, as of the start of the frame
     /// </summary>
     public bool IsCharacterFound
-    {
-        get
-        {
-            var playerName = _gameObjectService.GetCurrentPlayerName();
-            return _gameObjectService.FindActorsByIdentifierIgnoringOwnership(Character)
-                .Where(x => x.Item1.Type != Penumbra.GameData.Enums.IdentifierType.Owned || x.Item1.IsOwnedByLocalPlayer())
-                .Any();
-        }
-    }
-
-    public bool IsKeepOnlyEditorProfileActive { get; set; } //todo
+        => IsEditorActive && _session.CharacterFound;
 
     public TemplateEditorManager(
         TemplateChanged @event,
         Logger logger,
         TemplateManager templateManager,
-        GameObjectService gameObjectService,
-        IClientState clientState)
+        IClientState clientState,
+        CplusBridge bridge,
+        IFramework framework,
+        PreviewSkeleton previewSkeleton)
     {
+        _previewSkeleton = previewSkeleton;
         _event = @event;
         _logger = logger;
         _templateManager = templateManager;
-        _gameObjectService = gameObjectService;
         _clientState = clientState;
+        _bridge = bridge;
+        _cplusEditor = bridge;
+        _session = new CplusEditorSession(bridge, message => _logger.Warning(message));
+        _framework = framework;
 
         _clientState.Login += OnLogin;
-
-        EditorProfile = new Profile()
-        {
-            Templates = new List<Template>(),
-            Enabled = false,
-            Name = "Template editor profile",
-            ProfileType = ProfileType.Editor,
-        };
-
-        //the preview character is always the own character, set on login and whenever the editor starts
-        EditorProfile.Characters.Add(ActorIdentifier.Invalid);
+        _framework.Update += OnFrameworkUpdate;
+        _bridge.StateChanged += OnBridgeStateChanged;
     }
 
     public void Dispose()
     {
         _clientState.Login -= OnLogin;
+        _framework.Update -= OnFrameworkUpdate;
+        _bridge.StateChanged -= OnBridgeStateChanged;
+
+        //unloading Customize++ must not leave Customize+'s editor open; the bridge is disposed after this (it was created first)
+        if (IsEditorActive && !_session.Stop())
+            _logger.Warning("Customize+'s editor did not close on unload; it may still show the discarded edit.");
     }
 
     /// <summary>
-    /// Turn on editing of a specific template, previewed on the local player.
+    /// Why the editor can't start on <paramref name="template"/> now, null if it can (a missing character shows only on start).
+    /// </summary>
+    public string? StartRefusal(Template template)
+        => IsEditorActive
+            ? "The editor is already open."
+            : CplusEditorRules.StartRefusal(_bridge.IsReady, _bridge.FailureReason, _cplusEditor.ReadEditor() ?? default,
+                _templateManager.IsMirrored(template), true);
+
+    /// <summary>
+    /// Turn on editing of a specific template, previewed on the local player by Customize+'s editor.
+    /// On failure <see cref="LastStartFailure"/> says why.
     /// </summary>
     internal bool EnableEditor(Template template)
     {
         if (IsEditorActive || IsEditorPaused)
             return false;
 
-        CurrentlyEditedTemplateId = template.UniqueId;
-        _currentlyEditedTemplateOriginal = template;
-        CurrentlyEditedTemplate = new Template(template)
+        LastStartFailure = StartRefusal(template) ?? _session.Start(template.UniqueId, template.Bones);
+        if (LastStartFailure != null)
         {
-            CreationDate = DateTimeOffset.UtcNow,
-            ModifiedDate = DateTimeOffset.UtcNow,
-            UniqueId = Guid.NewGuid(),
-            Name = "Template editor temporary template"
-        };
+            _logger.Warning($"Bone editor not started: {LastStartFailure}");
+            return false;
+        }
 
-        //resolved every time: a plugin reload while logged in fires no Login event
-        var localPlayer = _gameObjectService.GetCurrentPlayerActorIdentifier().CreatePermanent();
-        if (localPlayer.IsValid && localPlayer != Character)
-            ChangeEditorCharacterInternal(localPlayer); //will set EditorProfile.Character
+        try
+        {
+            LastSaveFailure = null;
+            CurrentlyEditedTemplateId = template.UniqueId;
+            _currentlyEditedTemplateOriginal = template;
+            CurrentlyEditedTemplate = new Template(template)
+            {
+                CreationDate = DateTimeOffset.UtcNow,
+                ModifiedDate = DateTimeOffset.UtcNow,
+                UniqueId = Guid.NewGuid(),
+                Name = "Template editor temporary template"
+            };
 
-        _logger.Debug($"Enabling editor profile for {template.Name} via character {Character.Incognito(null)}");
+            _logger.Debug($"Enabling the editor for {template.Name}, previewed on the own character by Customize+'s editor");
 
-        EditorProfile.Templates.Clear(); //safeguard
-        EditorProfile.Templates.Add(CurrentlyEditedTemplate);
-        EditorProfile.Enabled = true;
-        _history.Reset();
-        ResetBoneLogs();
-        _sessionBaseline = CaptureEditorState();
-        HasChanges = false;
-        IsEditorActive = true;
+            _history.Reset();
+            ResetBoneLogs();
+            _sessionBaseline = CaptureEditorState();
+            HasChanges = false;
+            IsEditorActive = true;
+        }
+        catch (Exception ex)
+        {
+            //Customize+'s editor opened for ours: it must not stay open while ours isn't
+            _logger.Error($"Starting the bone editor failed, closing Customize+'s editor again:\n{ex}");
+            if (!_session.Stop())
+                _logger.Warning("Customize+'s editor did not close; it may still show the template.");
+            ClearSession();
+            LastStartFailure = $"Starting the bone editor failed: {ex.Message}";
+            return false;
+        }
 
-        _event.Invoke(new TemplateChanged.Arguments(TemplateChanged.Type.EditorEnabled, template, Character));
+        //ours and Customize+'s are both open now: a failing handler leaves them so
+        try
+        {
+            _event.Invoke(new TemplateChanged.Arguments(TemplateChanged.Type.EditorEnabled, template, null));
+        }
+        catch (Exception ex)
+        {
+            _logger.Error($"A handler of the bone editor's start failed; the editor stays open:\n{ex}");
+        }
 
         return true;
     }
 
     /// <summary>
-    /// Turn off editing of a specific template
+    /// Start the editor on <paramref name="templateId"/> again and put its held changes on top of the template as it is now, as one
+    /// undo step. On failure the edits stay held and <see cref="LastStartFailure"/> says why.
+    /// </summary>
+    public bool ResumeHeldEdits(Guid templateId)
+    {
+        if (_held.Of(templateId) is not { } held)
+            return false;
+
+        if (_templateManager.GetTemplate(held.TemplateId) is not { } template)
+        {
+            LastStartFailure = $"Customize+ no longer has template {held.TemplateName}.";
+            return false;
+        }
+
+        if (!EnableEditor(template))
+            return false;
+
+        if (!CanModifyEditor())
+        {
+            //paused at once: the bones can't go back now
+            if (!_session.Stop())
+                _logger.Warning("Customize+'s editor did not close; it may still show the template.");
+            EndEditor();
+            LastStartFailure = "Customize+'s editor is paused. Try again.";
+            return false;
+        }
+
+        ExecuteAtomicEdit(() =>
+        {
+            //the working copy is the template as it is now: changes saved since in Customize+'s own window stay under the held ones
+            var working = CurrentlyEditedTemplate!;
+            var resumed = held.ApplyTo(working.Bones);
+            foreach (var boneName in working.Bones.Keys.Except(resumed.Keys).ToList())
+                _templateManager.ModifyBoneTransform(working, boneName, new BoneTransform());
+
+            foreach (var (boneName, transform) in resumed)
+                _templateManager.ModifyBoneTransform(working, boneName, transform);
+        });
+
+        _held.Remove(templateId);
+        _logger.Information($"Resumed the unsaved edits of {held.TemplateName}.");
+        return true;
+    }
+
+    /// <summary> Let go of the held edits of <paramref name="templateId"/>. </summary>
+    public void DiscardHeldEdits(Guid templateId)
+    {
+        if (_held.Of(templateId) is not { } held)
+            return;
+
+        _held.Remove(templateId);
+        _logger.Information($"Discarded the unsaved edits of {held.TemplateName}.");
+    }
+
+    /// <summary>
+    /// Turn off editing of a specific template, discarding the changes
     /// </summary>
     internal bool DisableEditor()
     {
         if (!IsEditorActive || IsEditorPaused)
             return false;
 
+        if (!_session.Stop())
+            _logger.Warning("Customize+'s editor did not close; it may still show the discarded edit.");
+
+        EndEditor();
+        return true;
+    }
+
+    /// <summary>
+    /// Ends our side of the editor, discarding the working copy, or holding what it changed (<see cref="HeldEditsOf"/>) when
+    /// Customize+ ended the session (<paramref name="endedOutside"/> says how) with unsaved changes.
+    /// </summary>
+    private void EndEditor(string? endedOutside = null)
+    {
         _logger.Debug($"Disabling editor profile");
+
+        var hasChanges = HasChanges;
+        if (endedOutside != null && hasChanges)
+            HoldEdits(endedOutside);
 
         //todo: can be optimized by storing actual reference to original template somewhere
         var template = _templateManager.GetTemplate(CurrentlyEditedTemplateId);
-        var hasChanges = HasChanges;
 
+        ClearSession();
+
+        try
+        {
+            _event.Invoke(new TemplateChanged.Arguments(TemplateChanged.Type.EditorDisabled, template, hasChanges));
+        }
+        catch (Exception ex)
+        {
+            _logger.Error($"A handler of the bone editor's end failed:\n{ex}");
+        }
+    }
+
+    //what the session changed against its start; nothing when Customize+ has the working copy saved (a save in its own window)
+    private void HoldEdits(string reason)
+    {
+        var id = CurrentlyEditedTemplateId;
+        _templateManager.Refresh(id); //the save that closed Customize+'s editor may not have reached our list yet
+        var saved = _templateManager.GetTemplate(id);
+        var held = HeldEdits.Of(id, saved?.Name ?? _currentlyEditedTemplateOriginal.Name, _sessionBaseline?.CreateTransforms() ?? new(),
+            CurrentlyEditedTemplate!.Bones, saved?.Bones, reason);
+        if (held == null)
+        {
+            _logger.Information("Customize+ has the edited template as the bone editor had it; nothing to hold.");
+            return;
+        }
+
+        _held.Hold(held);
+        _logger.Information($"Holding the unsaved edits of {held.TemplateName} ({held.Changes.Count} bones): resume or discard them in the Templates tab.");
+    }
+
+    private void ClearSession()
+    {
         CurrentlyEditedTemplateId = Guid.Empty;
         CurrentlyEditedTemplate = null;
         _history.Reset();
         ResetBoneLogs();
         _sessionBaseline = null;
-        EditorProfile.Enabled = false;
-        EditorProfile.Templates.Clear();
         IsEditorActive = false;
         HasChanges = false;
-
-        _event.Invoke(new TemplateChanged.Arguments(TemplateChanged.Type.EditorDisabled, template, (Character, hasChanges)));
-
-        return true;
     }
 
-    public void SaveChangesAndDisableEditor(bool asCopy = false)
+    /// <summary>
+    /// Save through Customize+'s editor: it first gets every bone it doesn't have yet, so its copy is ours, then saves (as a copy)
+    /// and closes. A save Customize+'s copy doesn't match ours is refused and the editor stays open.
+    /// </summary>
+    /// <returns> Whether the editor closed; <see cref="LastSaveFailure"/> says why a save was refused or lost. </returns>
+    public bool SaveChangesAndDisableEditor(bool asCopy = false)
     {
-        if (!IsEditorActive || IsEditorPaused)
-            return;
+        if (!IsEditorActive)
+            return true;
+        if (IsEditorPaused)
+            return false;
 
+        LastSaveFailure = null;
         if (!HasChanges)
+            return DisableEditor();
+
+        var editedId = CurrentlyEditedTemplateId;
+        var targetTemplate = _templateManager.GetTemplate(editedId);
+        if (targetTemplate == null)
+            return RefuseSave($"Customize+ no longer has template {CurrentlyEditedTemplateId}.");
+
+        switch (_session.Save(CurrentlyEditedTemplate!.Bones, asCopy, out var reason))
         {
-            DisableEditor();
-            return;
+            case EditorSave.Saved:
+                //a save into the template itself makes its older held edits stale; a copy leaves them
+                if (!asCopy)
+                    _held.Remove(editedId);
+                EndEditor();
+                //Customize+ prunes bones that edit nothing as it saves, without an event; a copy's bones arrive after its creation event
+                _templateManager.RefreshAll();
+                return true;
+            case EditorSave.Ended:
+                _logger.Warning($"Bone editor save failed: {reason}");
+                EndEditor(reason);
+                LastSaveFailure = reason;
+                return true;
+            case EditorSave.Refused:
+                return RefuseSave(reason!);
         }
 
-        var targetTemplate = _templateManager.GetTemplate(CurrentlyEditedTemplateId);
-        if (targetTemplate == null)
-            throw new Exception($"Fatal editor error: Template with ID {CurrentlyEditedTemplateId} not found in template manager");
-
+        //Customize+ took no bone (ours differs only by bones that edit nothing) and would close without saving: save through the mirror
         if (asCopy)
         {
             targetTemplate = _templateManager.Clone(targetTemplate, $"{targetTemplate.Name} - Copy {Guid.NewGuid().ToString().Substring(0, 4)}", false);
+            if (targetTemplate == null)
+                return RefuseSave("Customize+ did not create the copy of the edited template.");
+
             HasChanges = false; //do this so EditorDisabled event sends proper info about the state of *currently edited* template
         }
 
         _templateManager.ApplyBoneChangesAndSave(targetTemplate, CurrentlyEditedTemplate!);
+        if (!asCopy)
+            _held.Remove(editedId);
 
-        DisableEditor();
+        return DisableEditor();
     }
 
-    private bool ChangeEditorCharacterInternal(ActorIdentifier character)
+    private bool RefuseSave(string reason)
     {
-        _logger.Debug($"Changing character name for editor profile from {EditorProfile.Characters.FirstOrDefault().Incognito(null)} to {character.Incognito(null)}");
+        _logger.Warning($"Bone editor save refused: {reason}");
+        LastSaveFailure = reason;
+        return false;
+    }
 
-        EditorProfile.Characters.Clear();
-        EditorProfile.Characters.Add(character);
+    /// <summary>
+    /// Once a frame, before the UI draws: end ours if Customize+'s editor ended or moved to another template, else bring the
+    /// preview up to date with the last frame's edits (all of them reach the game's next render either way). A frame Customize+'s
+    /// editor can't be read in changes nothing.
+    /// </summary>
+    private void OnFrameworkUpdate(IFramework _)
+    {
+        if (!IsEditorActive)
+            return;
 
-        _event.Invoke(new TemplateChanged.Arguments(TemplateChanged.Type.EditorCharacterChanged, CurrentlyEditedTemplate, (character, EditorProfile)));
+        switch (_session.Frame())
+        {
+            case EditorFrame.Ended:
+                _logger.Information("Customize+'s editor closed or switched template, closing the bone editor without saving.");
+                EndEditor("Customize+'s editor closed or switched to another template.");
+                break;
+            case EditorFrame.Live:
+                _session.Sync(CurrentlyEditedTemplate!.Bones);
+                break;
+        }
+    }
 
-        return true;
+    /// <summary>
+    /// Customize+ went away or was bound again: its editor is not ours any more. Ours ends without saving, and the session lets go
+    /// of what it held of Customize+ (its preview character), so an unloaded Customize+ can be collected.
+    /// </summary>
+    private void OnBridgeStateChanged()
+    {
+        //also when ours is closed: a preview character still to give back belongs to the Customize+ that went
+        _session.Abandon();
+        if (!IsEditorActive)
+            return;
+
+        _logger.Information($"Customize+ is {_bridge.State} now, closing the bone editor without saving.");
+        EndEditor($"Customize+ was reloaded or stopped ({_bridge.State} now).");
     }
 
     /// <summary>
@@ -579,20 +786,8 @@ public class TemplateEditorManager : IDisposable
 
     private void OnLogin()
     {
-        var localPlayer = _gameObjectService.GetCurrentPlayerActorIdentifier();
-        if (!localPlayer.IsValid)
-        {
-            _logger.Warning("Can't retrieve local player on login");
-            return;
-        }
-
-        localPlayer = localPlayer.CreatePermanent();
-
-        if (Character != localPlayer)
-        {
-            _logger.Debug("Setting editor character to the logged in player");
-            ChangeEditorCharacterInternal(localPlayer);
-        }
+        //Customize+'s editor stays open over a relog, previewing on the character it had; retried each frame until the new one is known
+        _session.Relogged();
     }
 
     private Vector3 GetResetValueForAttribute(BoneAttribute attribute)

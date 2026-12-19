@@ -21,25 +21,28 @@ public class StateMonitoringTab : ITab<MainTabType>
 {
     private readonly ProfileManager _profileManager;
     private readonly TemplateManager _templateManager;
-    private readonly ArmatureManager _armatureManager;
+    private readonly PreviewSkeleton _previewSkeleton;
     private readonly ActorObjectManager _objectManager;
     private readonly GameObjectService _gameObjectService;
     private readonly PluginConfiguration _configuration;
+    private readonly CapturePointProbe _captureProbe;
 
     public StateMonitoringTab(
         ProfileManager profileManager,
         TemplateManager templateManager,
-        ArmatureManager armatureManager,
+        PreviewSkeleton previewSkeleton,
         ActorObjectManager objectManager,
         GameObjectService gameObjectService,
-        PluginConfiguration configuration)
+        PluginConfiguration configuration,
+        CapturePointProbe captureProbe)
     {
         _profileManager = profileManager;
         _templateManager = templateManager;
-        _armatureManager = armatureManager;
+        _previewSkeleton = previewSkeleton;
         _objectManager = objectManager;
         _gameObjectService = gameObjectService;
         _configuration = configuration;
+        _captureProbe = captureProbe;
     }
 
     public ReadOnlySpan<byte> Label
@@ -64,10 +67,13 @@ public class StateMonitoringTab : ITab<MainTabType>
             if (showTemplates)
                 DrawTemplates();
 
-            var showArmatures = Im.Tree.Header($"Armatures ({_armatureManager.Armatures.Count})###armatures_header");
+            var showArmatures = Im.Tree.Header($"Preview skeleton ({(_previewSkeleton.Armature != null ? "read" : "none")})###armatures_header");
 
-            if (showArmatures)
-                DrawArmatures();
+            if (showArmatures && _previewSkeleton.Armature is { } armature)
+                DrawSingleArmature("root", armature);
+
+            if (Im.Tree.Header($"Pose capture point ({_captureProbe.BoneName ?? "off"})###capturepoint_header"))
+                DrawCapturePoint();
 
             var showObjectManager = Im.Tree.Header($"Object manager ({_objectManager.Count})###objectmanager_header");
 
@@ -79,6 +85,31 @@ public class StateMonitoringTab : ITab<MainTabType>
             if (showProfileManager)
                 DrawProfileManager();
         }
+    }
+
+    //the in-game check of the capture point: the render hook reads the selected bone before and after the game's render function
+    private void DrawCapturePoint()
+    {
+        Im.TextWrapped("The pose capture reads after the game's render function. With a bone selected in the bone editor, the render hook also reads it just before, so both can be compared with the working copy."u8);
+        if (_captureProbe.BoneName is not { } bone)
+        {
+            Im.Text("Select a bone in the bone editor to read it."u8);
+            return;
+        }
+
+        if (_captureProbe.Last is not { } reading)
+        {
+            Im.Text($"{bone}: no reading yet (the character isn't rendered, or its skeleton lacks the bone).");
+            return;
+        }
+
+        var working = _captureProbe.WorkingBone(bone) ?? new BoneTransform();
+        Im.Text($"Bone: {bone}");
+        Im.Text($"Before the render: s {reading.BeforeScale} t {reading.BeforeTranslation}");
+        Im.Text($"After the render: s {reading.AfterScale} t {reading.AfterTranslation}");
+        Im.Text($"After / before: s {reading.ScaleRatio}, t moved {reading.TranslationDelta}");
+        Im.Text($"Working copy (local): s {working.Scaling} t {working.Translation}");
+        Im.Text($"The render {(reading.RenderChanged ? "changed" : "did not change")} the bone.");
     }
 
     private void DrawProfiles()
@@ -96,16 +127,6 @@ public class StateMonitoringTab : ITab<MainTabType>
         foreach (var template in _templateManager.Templates)
         {
             DrawSingleTemplate($"root", template);
-            Im.Line.Spacing();
-            Im.Line.Spacing();
-        }
-    }
-
-    private void DrawArmatures()
-    {
-        foreach (var armature in _armatureManager.Armatures)
-        {
-            DrawSingleArmature($"root", armature.Value);
             Im.Line.Spacing();
             Im.Line.Spacing();
         }
@@ -155,7 +176,6 @@ public class StateMonitoringTab : ITab<MainTabType>
     {
         int enabled = 0;
         int temporary = 0;
-        int withArmatures = 0;
         List<Profile> invalidProfiles = new List<Profile>(_profileManager.Profiles.Count);
 
         foreach (var profile in _profileManager.Profiles)
@@ -166,9 +186,6 @@ public class StateMonitoringTab : ITab<MainTabType>
             if (profile.IsTemporary)
                 temporary++;
 
-            if (profile.Armatures.Count > 0)
-                withArmatures++;
-
             if (profile.Index >= _profileManager.Profiles.Count || profile.Index < 0 || _profileManager.Profiles[profile.Index] != profile)
                 invalidProfiles.Add(profile);
         }
@@ -176,7 +193,6 @@ public class StateMonitoringTab : ITab<MainTabType>
         Im.Text($"Profiles count: {_profileManager.Profiles.Count}");
         Im.Text($"Enabled profiles: {enabled}");
         Im.Text($"Temporary profiles: {temporary}");
-        Im.Text($"Profiles with armatures: {withArmatures}");
         Im.Text($"Invalid profiles: {invalidProfiles.Count}");
 
         foreach (var profile in invalidProfiles)
@@ -214,12 +230,6 @@ public class StateMonitoringTab : ITab<MainTabType>
                 DrawSingleTemplate($"profile-{profile.UniqueId}", template, profile.DisabledTemplates.Contains(template.UniqueId) ? " [Disabled]" : null);
             }
         }
-
-        if (profile.Armatures.Count > 0)
-            foreach (var armature in profile.Armatures)
-                DrawSingleArmature($"profile-{profile.UniqueId}", armature);
-        else
-            Im.Text("No armatures"u8);
     }
 
     private void DrawSingleTemplate(string prefix, Template template, string? additionalText = null)
@@ -263,21 +273,8 @@ public class StateMonitoringTab : ITab<MainTabType>
             Im.Text($"Root bone: {armature.MainRootBone}");
         }
 
-        Im.Text($"Profile: {armature.Profile.Name.Incognify()} ({armature.Profile.UniqueId})");
         Im.Text($"Actor: {armature.ActorIdentifier.IncognitoDebug()}");
         Im.Text($"Last seen: {armature.LastSeen} (UTC)");
-        //Im.Text("Profile:");
-        //DrawSingleProfile($"armature-{armature.GetHashCode()}", armature.Profile);
-
-        var bindingsShow = Im.Tree.Header($"Bone template bindings ({armature.BoneTemplateBinding.Count})###{prefix}-armature-{armature.GetHashCode()}-bindings");
-
-        if (bindingsShow)
-        {
-            foreach (var kvPair in armature.BoneTemplateBinding)
-            {
-                Im.Text($"{BoneData.GetBoneDisplayName(kvPair.Key)} ({kvPair.Key}) -> {kvPair.Value.Name.Incognify()} ({kvPair.Value.UniqueId})");
-            }
-        }
 
         var bonesShow = Im.Tree.Header($"Armature bones###{prefix}-armature-{armature.GetHashCode()}-bones");
 
@@ -289,7 +286,7 @@ public class StateMonitoringTab : ITab<MainTabType>
 
         foreach (var bone in bones)
         {
-            Im.Text($"{(bone.IsActive ? "[A] " : string.Empty)}{BoneData.GetBoneDisplayName(bone.BoneName)} [{bone.BoneName}] ({bone.PartialSkeletonIndex}-{bone.BoneIndex})");
+            Im.Text($"{BoneData.GetBoneDisplayName(bone.BoneName)} [{bone.BoneName}] ({bone.PartialSkeletonIndex}-{bone.BoneIndex})");
         }
     }
 }

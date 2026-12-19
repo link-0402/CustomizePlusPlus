@@ -1,61 +1,83 @@
 ﻿using CustomizePlusPlus.Armatures.Services;
-using CustomizePlusPlus.Configuration.Data;
 using CustomizePlusPlus.Core.Data;
-using CustomizePlusPlus.Game.Services;
-using CustomizePlusPlus.Profiles;
 using Dalamud.Hooking;
 using Dalamud.Plugin.Services;
-using Penumbra.GameData.Interop;
-using System.Runtime.InteropServices;
 
 namespace CustomizePlusPlus.Core.Services;
 
+/// <summary> Runs the pose capture until it throws once: the first exception is reported and turns capture off. </summary>
+internal sealed class CaptureGuard
+{
+    public bool IsDisabled { get; private set; }
+
+    public void Run(Action capture, Action<Exception> report)
+    {
+        if (IsDisabled)
+            return;
+
+        try
+        {
+            capture();
+        }
+        catch (Exception ex)
+        {
+            IsDisabled = true;
+            report(ex);
+        }
+    }
+}
+
+/// <summary>
+/// One hook, on the render function Customize+ applies its transforms in, to capture the own character's rendered pose for the
+/// editor's overlay. It changes nothing in the game.
+/// </summary>
 public class HookingService : IDisposable
 {
-    private readonly PluginConfiguration _configuration;
     private readonly ISigScanner _sigScanner;
     private readonly IGameInteropProvider _hooker;
-    private readonly ProfileManager _profileManager;
-    private readonly ArmatureManager _armatureManager;
-    private readonly GameStateService _gameStateService;
+    private readonly PreviewSkeleton _previewSkeleton;
+    private readonly RenderedPoseSnapshot _poseSnapshot;
+    private readonly CapturePointProbe _probe;
     private readonly Logger _logger;
+    private readonly CaptureGuard _captureGuard = new();
+    private readonly CaptureGuard _probeGuard = new();
+    private readonly Action _capture;
+    private readonly Action<Exception> _reportCaptureFailure;
+    private readonly Action _probeBefore;
+    private readonly Action _probeAfter;
+    private readonly Action<Exception> _reportProbeFailure;
 
     private Hook<RenderDelegate>? _renderManagerHook;
-    private Hook<GameObjectMovementDelegate>? _gameObjectMovementHook;
 
     private delegate nint RenderDelegate(nint a1, nint a2, nint a3, int a4);
 
-    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
-    private delegate void GameObjectMovementDelegate(nint gameObject);
-
     public bool RenderHookFailed { get; private set; }
-    public bool MovementHookFailed { get; private set; }
 
     public HookingService(
-        PluginConfiguration configuration,
         ISigScanner sigScanner,
         IGameInteropProvider hooker,
-        ProfileManager profileManager,
-        ArmatureManager armatureManager,
-        GameStateService gameStateService,
+        PreviewSkeleton previewSkeleton,
+        RenderedPoseSnapshot poseSnapshot,
+        CapturePointProbe probe,
         Logger logger)
     {
-        _configuration = configuration;
         _sigScanner = sigScanner;
         _hooker = hooker;
-        _profileManager = profileManager;
-        _armatureManager = armatureManager;
-        _gameStateService = gameStateService;
+        _previewSkeleton = previewSkeleton;
+        _poseSnapshot = poseSnapshot;
+        _probe = probe;
         _logger = logger;
+        _capture = () => _previewSkeleton.CapturePoses(_poseSnapshot);
+        _reportCaptureFailure = ex => _logger.Error($"Capturing the rendered pose failed, the editor's overlay shows the pose before Customize+'s edits from now on:\n{ex}");
+        _probeBefore = _probe.ReadBefore;
+        _probeAfter = _probe.ReadAfter;
+        _reportProbeFailure = ex => _logger.Error($"The debug read around the render function failed and is off until a reload:\n{ex}");
 
         ReloadHooks();
     }
 
     public void Dispose()
     {
-        _gameObjectMovementHook?.Disable();
-        _gameObjectMovementHook?.Dispose();
-
         _renderManagerHook?.Disable();
         _renderManagerHook?.Dispose();
     }
@@ -63,96 +85,42 @@ public class HookingService : IDisposable
     public void ReloadHooks()
     {
         RenderHookFailed = false;
-        MovementHookFailed = false;
 
         try
         {
-            if (_configuration.PluginEnabled)
+            if (_renderManagerHook == null)
             {
-                if (_renderManagerHook == null)
-                {
-                    var renderAddress = _sigScanner.ScanText(Constants.RenderHookAddress);
-                    _renderManagerHook = _hooker.HookFromAddress<RenderDelegate>(renderAddress, OnRender);
-                    _logger.Debug("Render hook established");
-                }
-
-                if (_gameObjectMovementHook == null)
-                {
-                    var movementAddress = _sigScanner.ScanText(Constants.MovementHookAddress);
-                    _gameObjectMovementHook = _hooker.HookFromAddress<GameObjectMovementDelegate>(movementAddress, OnGameObjectMove);
-                    _logger.Debug("Movement hook established");
-                }
-
-
-                _logger.Debug("Hooking render manager");
-                _renderManagerHook.Enable();
-
-                _logger.Debug("Hooking movement functions");
-                _gameObjectMovementHook.Enable();
+                var renderAddress = _sigScanner.ScanText(Constants.RenderHookAddress);
+                _renderManagerHook = _hooker.HookFromAddress<RenderDelegate>(renderAddress, OnRender);
+                _logger.Debug("Render hook established");
             }
-            else
-            {
-                _logger.Debug("Unhooking...");
-                _renderManagerHook?.Disable();
-                _gameObjectMovementHook?.Disable();
-            }
+
+            _renderManagerHook.Enable();
         }
         catch (Exception e)
         {
             _logger.Error($"Failed to hook into the game: {e}");
             RenderHookFailed = true;
-            MovementHookFailed = true;
             throw;
         }
     }
 
     private nint OnRender(nint a1, nint a2, nint a3, int a4)
     {
-        if (_renderManagerHook == null)
-        {
-            throw new Exception();
-        }
+        //Original first. Customize+ applies its transforms in its own detour of this function, before calling its Original: if its
+        //detour runs before ours, ours is its Original; if ours runs first, its detour is ours. Either way Customize+ has applied by
+        //the time our Original returns, so the pose captured here holds its edits whatever order the hooks were made in. Whether the
+        //edits survive the game's own work in the function is not proven in game yet: the debug probe below reads both sides.
+        //debug mode only: the selected bone as it was before and after, for the in-game check of that order (CapturePointProbe)
+        var probing = _probe.IsArmed;
+        if (probing)
+            _probeGuard.Run(_probeBefore, _reportProbeFailure);
 
-        try
-        {
-            _armatureManager.OnRender();
-            _profileManager.OnRender();
-        }
-        catch (Exception e)
-        {
-            RenderHookFailed = true;
-            _logger.Error($"Error in Customize++ render hook {e}");
-            _renderManagerHook?.Disable();
-        }
+        var result = _renderManagerHook!.Original(a1, a2, a3, a4);
+        _captureGuard.Run(_capture, _reportCaptureFailure);
 
-        return _renderManagerHook!.Original(a1, a2, a3, a4);
-    }
-
-    private unsafe void OnGameObjectMove(nint gameObjectPtr)
-    {
-        if (_gameObjectMovementHook == null)
-        {
-            throw new Exception();
-        }
-
-        // Call the original function.
-        _gameObjectMovementHook.Original(gameObjectPtr);
-
-        // If GPose and a 3rd-party posing service are active simultneously, abort
-        if (_gameStateService.GameInPosingMode())
-            return;
-
-        try
-        {
-            var actor = (Actor)gameObjectPtr;
-            if (actor.Valid)
-                _armatureManager.OnGameObjectMove((Actor)gameObjectPtr);
-        }
-        catch (Exception ex)
-        {
-            MovementHookFailed = true;
-            _logger.Error($"Exception in Customize++ movement hook: {ex}");
-            _gameObjectMovementHook?.Disable();
-        }
+        if (probing)
+            _probeGuard.Run(_probeAfter, _reportProbeFailure);
+        return result;
     }
 }

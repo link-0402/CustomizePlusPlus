@@ -35,7 +35,7 @@ public class InstalledCplusTests(InstalledCplusFixture cplus, ITestOutputHelper 
     [Fact]
     public void Locator_SkipsItsOwnContext_AndSaysCustomizePlusIsNotLoaded()
     {
-        //the test process's Default context holds our own assembly, which is also named CustomizePlus
+        //the test process's Default context holds our own assembly (CustomizePlusPlus) and no Customize+
         var locator = new CplusLocator(() => [AssemblyLoadContext.Default], AssemblyLoadContext.Default);
 
         Assert.False(locator.Locate());
@@ -182,6 +182,20 @@ public class InstalledCplusTests(InstalledCplusFixture cplus, ITestOutputHelper 
         Assert.Equal(new[] { data.UniqueId }, profileData.DisabledTemplates);
         var player = Convert.ToInt32(Enum.Parse(binding.TypeOf(M.ActorType).Assembly.GetType(M.IdentifierTypeType)!, "Player"));
         Assert.Equal(new CplusActorData(player, "Some Name", 40, 1, 0), Assert.Single(profileData.Characters));
+    }
+
+    [InstalledCplusFact]
+    public void Reader_TakesCustomizePlusDeleteModifierApartAndBuildsItAgain()
+    {
+        var reader = new CplusReader(cplus.Binding);
+        var ours = new Luna.DoubleModifier(Luna.ModifierHotkey.Control, Luna.ModifierHotkey.Alt);
+
+        var theirs = reader.ToDoubleModifier(ours);
+
+        Assert.Equal(M.DoubleModifierType, theirs.GetType().FullName);
+        Assert.NotEqual(typeof(Luna.DoubleModifier), theirs.GetType()); //Customize+'s own copy of Luna
+        Assert.Equal(ours, reader.ReadDoubleModifier(theirs));
+        Assert.Equal(Luna.DoubleModifier.NoKey, reader.ReadDoubleModifier(reader.ToDoubleModifier(Luna.DoubleModifier.NoKey)));
     }
 
     [InstalledCplusFact]

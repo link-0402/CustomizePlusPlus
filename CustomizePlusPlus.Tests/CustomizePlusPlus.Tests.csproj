@@ -16,6 +16,22 @@
     </Reference>
   </ItemGroup>
 
+  <!-- the bridge and Luna's logger need these types loadable, the pose snapshot tests name the game's types; no Dalamud code runs -->
+  <ItemGroup>
+    <Reference Include="FFXIVClientStructs">
+      <HintPath>$(APPDATA)\XIVLauncher\addon\Hooks\dev\FFXIVClientStructs.dll</HintPath>
+      <Private>True</Private>
+    </Reference>
+    <Reference Include="Dalamud">
+      <HintPath>$(APPDATA)\XIVLauncher\addon\Hooks\dev\Dalamud.dll</HintPath>
+      <Private>True</Private>
+    </Reference>
+    <Reference Include="Serilog">
+      <HintPath>$(APPDATA)\XIVLauncher\addon\Hooks\dev\Serilog.dll</HintPath>
+      <Private>True</Private>
+    </Reference>
+  </ItemGroup>
+
   <ItemGroup>
     <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.12.0" />
     <PackageReference Include="xunit" Version="2.9.3" />

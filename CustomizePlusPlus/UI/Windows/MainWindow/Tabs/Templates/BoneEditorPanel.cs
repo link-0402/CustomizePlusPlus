@@ -129,6 +129,14 @@ public partial class BoneEditorPanel
         return false;
     }
 
+    /// <summary> Why the editor can't start on the template now, null if it can. </summary>
+    public string? StartRefusal(Template template)
+        => _editorManager.StartRefusal(template);
+
+    /// <summary> Why the last start failed, null once one worked. </summary>
+    public string? LastStartFailure
+        => _editorManager.LastStartFailure;
+
     public bool DisableEditor()
     {
         if (!_editorManager.HasChanges)

@@ -68,7 +68,8 @@ public sealed class ImportTemplateButton(
 
             {
                 var createdTpl = templateManager.Clone(tpl, newName, true);
-                templateManager.SetSource(createdTpl, DataSource.ClipboardImport);
+                if (createdTpl != null)
+                    templateManager.SetSource(createdTpl, DataSource.ClipboardImport);
             }
             else
                 popupSystem.ShowPopup(PopupSystem.Messages.ClipboardDataUnsupported);

@@ -19,7 +19,6 @@ public class TemplateChanged(LunaLogger log) : EventBase<TemplateChanged.Argumen
         DeletedBone,
         EditorEnabled,
         EditorDisabled,
-        EditorCharacterChanged,
         ReloadedAll,
         WriteProtection
     }
@@ -31,8 +30,6 @@ public class TemplateChanged(LunaLogger log) : EventBase<TemplateChanged.Argumen
         TemplateFileSystem = 0,
         DesignHeader = 0,
         ProfilePanel = 0,
-        ArmatureManager = 1,
         ProfileManager = 2,
-        CustomizePlusPlusIpc = 3
     }
 }

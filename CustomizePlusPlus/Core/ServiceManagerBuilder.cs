@@ -1,15 +1,10 @@
 ﻿using CustomizePlusPlus.Anamnesis;
-using CustomizePlusPlus.Api;
-using CustomizePlusPlus.Armatures.Events;
 using CustomizePlusPlus.Armatures.Services;
+using CustomizePlusPlus.Bridge;
 using CustomizePlusPlus.Configuration.Data;
-using CustomizePlusPlus.Configuration.Services;
 using CustomizePlusPlus.Core.Events;
 using CustomizePlusPlus.Core.Services;
-using CustomizePlusPlus.Game.Events;
 using CustomizePlusPlus.Game.Services;
-using CustomizePlusPlus.Game.Services.GPose;
-using CustomizePlusPlus.Game.Services.GPose.ExternalTools;
 using CustomizePlusPlus.GameData.Services;
 using CustomizePlusPlus.Interop.Ipc;
 using CustomizePlusPlus.Profiles;
@@ -44,7 +39,6 @@ public static class ServiceManagerBuilder
             .AddExistingService(logger)
             .AddCore()
             .AddEvents()
-            .AddGPoseServices()
             .AddArmatureServices()
             .AddUI()
             .AddGameDataServices()
@@ -53,8 +47,7 @@ public static class ServiceManagerBuilder
             .AddGameServices()
             .AddInterop()
             .AddConfigServices()
-            .AddDataLoaders()
-            .AddApi();
+            .AddDataLoaders();
 
         services.AddDalamudServices(pi);
 
@@ -68,20 +61,12 @@ public static class ServiceManagerBuilder
         return services;
     }
 
-    private static ServiceManager AddGPoseServices(this ServiceManager services)
-    {
-        services
-            .AddSingleton<PosingModeDetectService>()
-            .AddSingleton<GPoseService>()
-            .AddSingleton<GPoseStateChanged>();
-        return services;
-    }
-
     private static ServiceManager AddArmatureServices(this ServiceManager services)
     {
         services
-            .AddSingleton<ArmatureManager>()
-            .AddSingleton<RenderedPoseSnapshot>();
+            .AddSingleton<PreviewSkeleton>() //read-only: Customize+ applies every template
+            .AddSingleton<RenderedPoseSnapshot>()
+            .AddSingleton<CapturePointProbe>(); //debug only
         return services;
     }
 
@@ -112,7 +97,6 @@ public static class ServiceManagerBuilder
             .AddSingleton<MessagesTab>()
             // /messages
             //
-            .AddSingleton<IPCTestTab>()
             .AddSingleton<StateMonitoringTab>()
             //
             .AddSingleton<PopupSystem>()
@@ -133,8 +117,7 @@ public static class ServiceManagerBuilder
         services
             .AddSingleton<ProfileChanged>()
             .AddSingleton<TemplateChanged>()
-            .AddSingleton<ReloadEvent>()
-            .AddSingleton<ArmatureChanged>();
+            .AddSingleton<ReloadEvent>();
 
         return services;
     }
@@ -147,7 +130,6 @@ public static class ServiceManagerBuilder
             .AddSingleton<CommandService>()
             .AddSingleton<SaveService>()
             .AddSingleton<FilenameService>()
-            .AddSingleton<BackupService>()
             .AddSingleton<FrameworkManager>()
             .AddSingleton<SupportLogBuilderService>()
             .AddSingleton<UserNotifierService>();
@@ -159,17 +141,7 @@ public static class ServiceManagerBuilder
     private static ServiceManager AddInterop(this ServiceManager services)
     {
         services
-            .AddSingleton<PenumbraIpcHandler>()
-            .AddSingleton<PcpService>()
-            .AddSingleton<IpcHandler>(provider =>
-            {
-                var subscribers = new List<IIpcSubscriber>
-                {
-                provider.GetRequiredService<PenumbraIpcHandler>(),
-                };
-
-                return new IpcHandler(subscribers);
-            });
+            .AddSingleton<PenumbraIpcHandler>(); //for the bone influence glow
 
         return services;
     }
@@ -182,19 +154,10 @@ public static class ServiceManagerBuilder
         return services;
     }
 
-    private static ServiceManager AddApi(this ServiceManager services)
-    {
-        services
-            .AddSingleton<CustomizePlusPlusIpc>();
-
-        return services;
-    }
-
     private static ServiceManager AddConfigServices(this ServiceManager services)
     {
         services
-            .AddSingleton<PluginConfiguration>()
-            .AddSingleton<ConfigurationMigrator>();
+            .AddSingleton<PluginConfiguration>();
 
         return services;
     }
@@ -202,9 +165,7 @@ public static class ServiceManagerBuilder
     private static ServiceManager AddGameServices(this ServiceManager services)
     {
         services
-            .AddSingleton<GameObjectService>()
-            .AddSingleton<GameStateService>()
-            .AddSingleton<EmoteService>();
+            .AddSingleton<GameObjectService>();
 
         return services;
     }
@@ -222,6 +183,8 @@ public static class ServiceManagerBuilder
     private static ServiceManager AddTemplateServices(this ServiceManager services)
     {
         services
+            .AddSingleton<CplusBridge>() //Customize+ holds the templates and profiles; both managers mirror it
+            .AddSingleton<CplusSettings>()
             .AddSingleton<TemplateManager>()
             .AddSingleton<TemplateFileSystem>()
             .AddSingleton<TemplateEditorManager>();

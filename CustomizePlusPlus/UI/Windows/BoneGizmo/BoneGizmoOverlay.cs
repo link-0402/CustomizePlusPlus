@@ -105,8 +105,7 @@ public sealed unsafe partial class BoneGizmoOverlay : Luna.OverlayWindow
         IsEditorReady = _editorManager.IsEditorActive
             && !_editorManager.IsEditorPaused
             && _editorManager.IsCharacterFound
-            && _editorManager.EditorProfile.Armatures.Count > 0
-            && _editorManager.EditorProfile.Armatures[0].IsBuilt;
+            && _editorManager.PreviewArmature is { IsBuilt: true };
 
         if (!IsEditorReady)
         {
@@ -231,7 +230,7 @@ public sealed unsafe partial class BoneGizmoOverlay : Luna.OverlayWindow
         else
             _undoHotkeys.Block();
 
-        var armature = _editorManager.EditorProfile.Armatures[0];
+        var armature = _editorManager.PreviewArmature!;
         var cBase = FindCharacterBase(armature, out var objectIndex);
         if (cBase == null || cBase->Skeleton == null || !TryGetCamera(out var view, out var projection, out var near, out var far))
         {

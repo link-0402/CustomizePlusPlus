@@ -35,6 +35,16 @@ public class CplusReaderTests
     }
 
     [Fact]
+    public void TheStampsBoneCount_CountsTheBonesReadBonesReads_NotTheNullEntries()
+    {
+        var template = new FakeTemplate { Bones = { ["j_mune_l"] = new FakeBone(), ["j_asi_a_l"] = null!,["j_kosi"] = new FakeBone() } };
+
+        Assert.Equal(Reader.ReadBones(template).Count, CplusReader.BoneCount(template.Bones));
+        Assert.Equal(2, CplusReader.BoneCount(template.Bones));
+        Assert.Equal(0, CplusReader.BoneCount(null));
+    }
+
+    [Fact]
     public void ReadTemplate_AtTheRoot_HasNoFolder()
     {
         var template = new FakeTemplate { Node = new FakeNode("Body", new FakeNode(string.Empty, null, true)) };

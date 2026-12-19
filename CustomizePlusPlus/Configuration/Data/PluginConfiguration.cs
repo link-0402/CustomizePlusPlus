@@ -1,4 +1,3 @@
-using CustomizePlusPlus.Configuration.Services;
 using CustomizePlusPlus.Core.Data;
 using CustomizePlusPlus.Core.Helpers;
 using CustomizePlusPlus.Core.Services;
@@ -7,11 +6,14 @@ using CustomizePlusPlus.UI.Windows.BoneGizmo;
 using Dalamud.Configuration;
 using Dalamud.Interface.ImGuiNotification;
 using Newtonsoft.Json;
-using Penumbra.GameData.Actors;
 using ErrorEventArgs = Newtonsoft.Json.Serialization.ErrorEventArgs;
 
 namespace CustomizePlusPlus.Configuration.Data;
 
+/// <summary>
+/// Customize++'s own settings, in its own pluginConfigs\CustomizePlusPlus.json: the editor, overlay and window preferences.
+/// Customize+'s settings stay in Customize+'s configuration (<see cref="Bridge.CplusSettings"/>).
+/// </summary>
 [Serializable]
 public class PluginConfiguration : IPluginConfiguration, ISavable
 {
@@ -19,19 +21,11 @@ public class PluginConfiguration : IPluginConfiguration, ISavable
 
     public int Version { get; set; } = CurrentVersion;
 
-    public bool PluginEnabled { get; set; } = true;
-
+    /// <summary> Shows the state monitoring tab. </summary>
     public bool DebuggingModeEnabled { get; set; }
 
-    /// <summary>
-    /// Id of the default profile applied to all characters without any profile. Can be set to Empty to disable this feature.
-    /// </summary>
-    public Guid DefaultProfile { get; set; } = Guid.Empty;
-
-    /// <summary>
-    /// Id of the profile applied to any character user logins with. Can be set to Empty to disable this feature.
-    /// </summary>
-    public Guid DefaultLocalPlayerProfile { get; set; } = Guid.Empty;
+    /// <summary> Whether the preferences of pluginConfigs\CustomizePlus.json were taken over once (<see cref="EarlierPreferences"/>). </summary>
+    public bool EarlierPreferencesImported { get; set; }
 
     [Serializable]
     public class ChangelogSettingsEntries
@@ -47,8 +41,6 @@ public class PluginConfiguration : IPluginConfiguration, ISavable
     {
         public DoubleModifier DeleteModifier { get; set; } = new(ModifierHotkey.Control, ModifierHotkey.Shift);
 
-        public bool FoldersDefaultOpen { get; set; } = true;
-
         public bool OpenWindowAtStart { get; set; } = false;
 
         public bool HideWindowInCutscene { get; set; } = true;
@@ -60,6 +52,9 @@ public class PluginConfiguration : IPluginConfiguration, ISavable
         public bool IncognitoMode { get; set; } = false;
 
         public List<string> ViewedMessageWindows { get; set; } = new();
+
+        /// <summary> The last Customize+ version, other than the tested one, the main window noted once. </summary>
+        public string? NotedCplusVersion { get; set; }
     }
 
     public UISettingsEntries UISettings { get; set; } = new();
@@ -76,17 +71,9 @@ public class PluginConfiguration : IPluginConfiguration, ISavable
 
         public bool BoneMirroringEnabled { get; set; } = false;
 
-        /// <summary> No longer read or written: the editor always previews on the own character. Kept because the config file is shared with upstream Customize+. </summary>
-        [JsonConverter(typeof(ActorIdentifierJsonConverter))]
-
-        public ActorIdentifier PreviewCharacter { get; set; } = ActorIdentifier.Invalid;
-
         public int EditorValuesPrecision { get; set; } = 3;
 
         public BoneAttribute EditorMode { get; set; } = BoneAttribute.Position;
-
-        /// <summary> No longer read or written: the editor always previews on the own character. Kept because the config file is shared with upstream Customize+. </summary>
-        public bool SetPreviewToCurrentCharacterOnLogin { get; set; } = false;
 
         public HashSet<string> FavoriteBones { get; set; } = new();
 
@@ -130,34 +117,6 @@ public class PluginConfiguration : IPluginConfiguration, ISavable
 
     public EditorConfigurationEntries EditorConfiguration { get; set; } = new();
 
-    [Serializable]
-    public class CommandSettingsEntries
-    {
-        public bool PrintSuccessMessages { get; set; } = true;
-    }
-
-    public CommandSettingsEntries CommandSettings { get; set; } = new();
-
-    [Serializable]
-    public class ProfileApplicationSettingsEntries
-    {
-        public bool ApplyInCharacterWindow { get; set; } = true;
-        public bool ApplyInTryOn { get; set; } = true;
-        public bool ApplyInCards { get; set; } = true;
-        public bool ApplyInInspect { get; set; } = true;
-        public bool ApplyInLobby { get; set; } = true;
-    }
-
-    public ProfileApplicationSettingsEntries ProfileApplicationSettings { get; set; } = new();
-
-    [Serializable]
-    public class IntegrationSettingsEntries
-    {
-        public bool PenumbraPCPIntegrationEnabled { get; set; } = true;
-    }
-
-    public IntegrationSettingsEntries IntegrationSettings { get; set; } = new();
-
     [JsonConverter(typeof(SortModeConverter))]
     [JsonProperty(Order = int.MaxValue)]
     public ISortMode SortMode { get; set; } = ISortMode.FoldersFirst;
@@ -174,47 +133,67 @@ public class PluginConfiguration : IPluginConfiguration, ISavable
     public PluginConfiguration(
         SaveService saveService,
         MessageService messageService,
-        ConfigurationMigrator migrator,
         LunaUiConfiguration lunaUiConfiguration)
     {
         _saveService = saveService;
         _messageService = messageService;
         LunaUiConfiguration = lunaUiConfiguration;
 
-        Load(migrator);
+        Load();
     }
 
-    public void Load(ConfigurationMigrator migrator)
+    /// <summary>
+    /// Reads the saved settings over the defaults, then, once (<see cref="EarlierPreferencesImported"/>), the preferences of the
+    /// Customize+ configuration next to it over those (<see cref="EarlierPreferences"/>): a file of ours may be left from an older run.
+    /// </summary>
+    public void Load()
     {
         static void HandleDeserializationError(object? sender, ErrorEventArgs errorArgs)
         {
             CustomizePlusPlus.Logger.Error(
-                $"Error parsing configuration at {errorArgs.ErrorContext.Path}, using default or migrating:\n{errorArgs.ErrorContext.Error}");
+                $"Error parsing configuration at {errorArgs.ErrorContext.Path}, using the default:\n{errorArgs.ErrorContext.Error}");
             errorArgs.ErrorContext.Handled = true;
         }
 
-        if (!File.Exists(_saveService.FileNames.ConfigurationFile))
-            return;
+        if (File.Exists(_saveService.FileNames.ConfigurationFile))
+        {
+            try
+            {
+                var text = File.ReadAllText(_saveService.FileNames.ConfigurationFile);
+                JsonConvert.PopulateObject(text, this, new JsonSerializerSettings { Error = HandleDeserializationError });
+            }
+            catch (Exception ex)
+            {
+                _messageService.NotificationMessage(ex,
+                    "Error reading configuration, reverting to default.",
+                    "Error reading configuration", NotificationType.Error);
+            }
+        }
 
+        if (!EarlierPreferencesImported)
+            ImportEarlierPreferences(new JsonSerializerSettings { Error = HandleDeserializationError });
+    }
+
+    //read only: pluginConfigs\CustomizePlus.json is Customize+'s file, never written from here
+    private void ImportEarlierPreferences(JsonSerializerSettings settings)
+    {
+        var path = _saveService.FileNames.CplusConfigurationFile;
         try
         {
-            var text = File.ReadAllText(_saveService.FileNames.ConfigurationFile);
-            JsonConvert.PopulateObject(text, this, new JsonSerializerSettings
+            //fields present there win over what was loaded; a missing file has nothing to take over
+            if (File.Exists(path) && EarlierPreferences.Select(File.ReadAllText(path), out var count) is { } preferences)
             {
-                Error = HandleDeserializationError,
-                Converters = new List<JsonConverter> { new ActorIdentifierJsonConverter() }
-            });
+                JsonConvert.PopulateObject(preferences, this, settings);
+                CustomizePlusPlus.Logger.Information($"Took over {count} preferences from {path}.");
+            }
+
+            EarlierPreferencesImported = true;
+            Save(); //ours: the next start reads it, not Customize+'s
         }
         catch (Exception ex)
         {
-            _messageService.NotificationMessage(ex,
-                "Error reading configuration, reverting to default.\nYou may be able to restore your configuration using the rolling backups in the XIVLauncher/backups/CustomizePlusPlus directory.",
-                "Error reading configuration", NotificationType.Error);
+            CustomizePlusPlus.Logger.Warning($"Taking over the preferences from {path} failed, using the defaults:\n{ex}");
         }
-
-        migrator.Migrate(this);
-
-        EditorConfiguration.BoneInfluenceColor = BoneInfluenceMath.ReplaceOldDefaultColor(EditorConfiguration.BoneInfluenceColor);
     }
 
     public string ToFilePath(FilenameService fileNames)

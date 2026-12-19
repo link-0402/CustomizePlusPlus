@@ -1,5 +1,6 @@
-﻿using CustomizePlusPlus.Api;
-using CustomizePlusPlus.Armatures.Data;
+﻿using CustomizePlusPlus.Bridge;
+using CustomizePlusPlus.Profiles;
+using CustomizePlusPlus.Templates;
 using CustomizePlusPlus.Configuration.Data;
 using CustomizePlusPlus.Core;
 using CustomizePlusPlus.Core.Helpers;
@@ -22,7 +23,6 @@ public sealed class CustomizePlusPlus : IDalamudPlugin
         try
         {
             ECommonsLiteMain.Init(pluginInterface, this);
-            InteropAlloc.Init();
 
             _services = ServiceManagerBuilder.CreateProvider(pluginInterface, Logger);
             Messager = _services.GetService<MessageService>();
@@ -33,14 +33,17 @@ public sealed class CustomizePlusPlus : IDalamudPlugin
 
             _services.GetService<PluginConfiguration>(); //initialize early
 
-            _services.GetService<IpcHandler>().Initialize();
-            _services.GetService<PcpService>();
             _services.GetService<ActorManager>(); //needs to be initialized early for config to be read properly
 
             _services.GetService<UserNotifierService>();
-            _services.GetService<CustomizePlusPlusIpc>();
             _services.GetService<CPlusWindowSystem>();
             _services.GetService<CommandService>();
+            _services.GetService<HookingService>(); //the editor's pose capture hook; no service at startup needs it, so created here
+
+            //the mirrors and their trees exist (the windows pulled them in) before the bridge finds Customize+ the first time
+            _services.GetService<TemplateFileSystem>();
+            _services.GetService<ProfileFileSystem>();
+            _services.GetService<CplusBridge>().Start();
 
             Logger.Information($"Customize++ {VersionHelper.Version} ({ThisAssembly.Git.Commit}+{ThisAssembly.Git.Sha}) [FantasiaPlus] started");
 

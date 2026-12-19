@@ -449,10 +449,11 @@ internal readonly record struct BoneEditRow
     public BoneTransform Transform { get; }
     public ModelBone? Basis { get; }
 
-    public BoneEditRow(ModelBone modelBone)
+    /// <param name="transform"> The edited template's transform of the bone, null if it doesn't have one. </param>
+    public BoneEditRow(ModelBone modelBone, BoneTransform? transform)
     {
         BoneCodeName = modelBone.BoneName;
-        Transform = modelBone.CustomizedTransform ?? new BoneTransform();
+        Transform = transform ?? new BoneTransform();
         Basis = modelBone;
     }
 
@@ -462,4 +463,8 @@ internal readonly record struct BoneEditRow
         Transform = transform;
         Basis = null;
     }
+
+    /// <summary> The rows of the live skeleton's bones, valued from the editor's working copy: the skeleton is read-only, Customize+ applies the edit. </summary>
+    public static IEnumerable<BoneEditRow> FromSkeleton(IEnumerable<ModelBone> bones, IReadOnlyDictionary<string, BoneTransform> working)
+        => bones.Select(x => new BoneEditRow(x, working.GetValueOrDefault(x.BoneName)));
 }

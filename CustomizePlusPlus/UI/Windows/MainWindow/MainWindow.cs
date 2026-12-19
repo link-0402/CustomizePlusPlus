@@ -1,4 +1,5 @@
 using System.Text;
+using CustomizePlusPlus.Bridge;
 using CustomizePlusPlus.Configuration.Data;
 using CustomizePlusPlus.Core.Helpers;
 using CustomizePlusPlus.Core.Services;
@@ -27,6 +28,7 @@ public class MainWindow : ToolWindow, IDisposable
 
     private readonly TemplateEditorManager _templateEditorManager;
     private readonly HookingService _hookingService;
+    private readonly CplusBridge _bridge;
 
     private readonly TemplateEditorEvent _templateEditorEvent;
 
@@ -55,12 +57,12 @@ public class MainWindow : ToolWindow, IDisposable
         LinkUiHost host,
         TemplatesTab templatesTab,
         ProfilesTab profilesTab,
-        IPCTestTab ipcTestTab,
         StateMonitoringTab stateMonitoringTab,
         PluginStateBlock pluginStateBlock,
         TemplateEditorManager templateEditorManager,
         PluginConfiguration configuration,
         HookingService hookingService,
+        CplusBridge bridge,
         TemplateEditorEvent templateEditorEvent,
         CPlusChangeLog changeLog,
         SettingsWindow settingsWindow,
@@ -68,7 +70,7 @@ public class MainWindow : ToolWindow, IDisposable
         SupportLogBuilderService supportLogBuilderService
         ) : base("Customize++###CPlusMainWindow")
     {
-        _tabs = [templatesTab, profilesTab, ipcTestTab, stateMonitoringTab];
+        _tabs = [templatesTab, profilesTab, stateMonitoringTab];
         _tabLabels = _tabs.Select(tab => Encoding.UTF8.GetString(tab.Label)).ToArray();
         _visibleTabs = new ITab<MainTabType>[_tabs.Length];
         _visibleLabels = new string[_tabs.Length];
@@ -77,6 +79,7 @@ public class MainWindow : ToolWindow, IDisposable
 
         _templateEditorManager = templateEditorManager;
         _hookingService = hookingService;
+        _bridge = bridge;
 
         _templateEditorEvent = templateEditorEvent;
 
@@ -118,7 +121,8 @@ public class MainWindow : ToolWindow, IDisposable
 
     protected override void DrawContent()
     {
-        var hooksFailed = _hookingService.RenderHookFailed || _hookingService.MovementHookFailed;
+        //the lists and the editor are Customize+'s: nothing to show or change while it isn't bound
+        var disabled = _hookingService.RenderHookFailed || !_bridge.IsReady;
 
         if (_switchToTab != null)
         {
@@ -129,16 +133,16 @@ public class MainWindow : ToolWindow, IDisposable
         var tabCount = CollectVisibleTabs();
         var tabIndex = IndexOfCurrentTab(tabCount);
 
-        using (var disabled = Im.Disabled(hooksFailed))
+        using (Im.Disabled(disabled))
         {
             Ui.TabStrip("##cplusMainTabs", _visibleLabels.AsSpan(0, tabCount), ref tabIndex);
             _currentTab = _visibleTabs[tabIndex].Identifier;
         }
 
-        //outside the disabled scope, so a hook failure message isn't greyed out
+        //outside the disabled scope, so a hook failure or a missing Customize+ isn't greyed out
         _pluginStateBlock.Draw();
 
-        using (var disabled = Im.Disabled(hooksFailed))
+        using (Im.Disabled(disabled))
         {
             //each tab in its own id scope, as the tab bar gave it, so the two panel layouts don't share ids
             using (var id = Im.Id.Push((int)_currentTab))
@@ -244,6 +248,5 @@ public enum MainTabType
     None = -1,
     Templates = 1,
     Profiles = 2,
-    IPCTest = 3,
     StateMonitoring = 4,
 }

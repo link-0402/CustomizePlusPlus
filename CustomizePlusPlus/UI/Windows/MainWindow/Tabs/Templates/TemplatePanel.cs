@@ -1,3 +1,4 @@
+using CustomizePlusPlus.Bridge;
 using CustomizePlusPlus.Configuration.Data;
 using CustomizePlusPlus.Templates;
 using CustomizePlusPlus.Templates.Data;
@@ -13,8 +14,10 @@ public class TemplatePanel : IPanel, IDisposable
     private readonly TemplateManager _manager;
     private readonly BoneEditorPanel _boneEditor;
     private readonly PluginConfiguration _configuration;
+    private readonly CplusSettings _cplusSettings;
     private readonly MultiTemplatePanel _multiTemplatePanel;
     private readonly FrameworkManager _frameworkManager;
+    private readonly TemplateEditorManager _editorManager;
 
     private readonly TemplateEditorEvent _editorEvent;
 
@@ -34,16 +37,20 @@ public class TemplatePanel : IPanel, IDisposable
         TemplateManager manager,
         BoneEditorPanel boneEditor,
         PluginConfiguration configuration,
+        CplusSettings cplusSettings,
         TemplateEditorEvent editorEvent,
         MultiTemplatePanel multiTemplatePanel,
-        FrameworkManager frameworkManager)
+        FrameworkManager frameworkManager,
+        TemplateEditorManager editorManager)
     {
         _fileSystem = fileSystem;
         _manager = manager;
         _boneEditor = boneEditor;
         _configuration = configuration;
+        _cplusSettings = cplusSettings;
         _multiTemplatePanel = multiTemplatePanel;
         _frameworkManager = frameworkManager;
+        _editorManager = editorManager;
 
         _editorEvent = editorEvent;
 
@@ -57,6 +64,8 @@ public class TemplatePanel : IPanel, IDisposable
 
     public void Draw()
     {
+        DrawHeldEdits();
+
         if (_fileSystem.Selection.OrderedNodes.Count > 1)
         {
             _multiTemplatePanel.Draw();
@@ -86,7 +95,7 @@ public class TemplatePanel : IPanel, IDisposable
 
     private (bool isEditorAllowed, bool isEditorActive) CanToggleEditor()
     {
-        return ((_fileSystem.Selection.Selection is not null ? !Selection.IsWriteProtected : false) || _configuration.PluginEnabled, _boneEditor.IsEditorActive);
+        return ((_fileSystem.Selection.Selection is not null ? !Selection.IsWriteProtected : false) || _cplusSettings[CplusSetting.PluginEnabled], _boneEditor.IsEditorActive);
     }
 
     private void DrawBasicSettings()
@@ -130,9 +139,30 @@ public class TemplatePanel : IPanel, IDisposable
         if (!isEditorActive)
         {
             //drawn disabled when write protected too: the caller's disabled scope doesn't dim LinkUi's own colours
-            if (Ui.PrimaryButton("Start bone editing", enabled: isEditorAllowed && !Selection.IsWriteProtected, width: width))
-                _boneEditor.EnableEditor(Selection);
-            Ui.Tooltip("Toggle the bone editor for this template");
+            //Customize+ previews the edit: its editor must be free and the template its own
+            var blocked = StartBlock(Selection) != null;
+            if (_editorManager.HeldEditsOf(Selection.UniqueId) is { } held)
+            {
+                //a plain start would leave the held edits behind: they are resumed or discarded first
+                if (Ui.PrimaryButton($"Resume unsaved edits ({held.Changes.Count})", enabled: !blocked, width: width))
+                    _editorManager.ResumeHeldEdits(Selection.UniqueId);
+                Ui.Tooltip("Start the bone editor with the edits kept from a session Customize+ closed, as one undo step");
+                Im.Line.Same();
+                if (Ui.DangerButton("Discard"))
+                    _editorManager.DiscardHeldEdits(Selection.UniqueId);
+            }
+            else
+            {
+                if (Ui.PrimaryButton("Start bone editing", enabled: !blocked, width: width))
+                    _boneEditor.EnableEditor(Selection);
+                Ui.Tooltip("Toggle the bone editor for this template");
+            }
+
+            if ((_boneEditor.StartRefusal(Selection) ?? _boneEditor.LastStartFailure) is { } reason)
+                Im.Text(reason);
+            //a save Customize+'s editor closed under: the edits are held
+            if (_editorManager.LastSaveFailure is { } saveFailure)
+                Im.TextWrapped(saveFailure);
         }
         else if (UiHelpers.DrawDisabledButton("Finish bone editing", new Vector2(width, 0),
             "Toggle the bone editor for this template", !isEditorAllowed))
@@ -141,6 +171,52 @@ public class TemplatePanel : IPanel, IDisposable
         }
     }
 
+    /// <summary> Why the editor can't start on <paramref name="template"/> now, the checks of the start button; null if it can. </summary>
+    private string? StartBlock(Template template)
+    {
+        if (_boneEditor.IsEditorActive)
+            return "Finish the open bone editing first.";
+        //the start button's own condition: the toggle is allowed (CanToggleEditor) and the template isn't write protected
+        var allowed = !template.IsWriteProtected || _cplusSettings[CplusSetting.PluginEnabled];
+        if (!allowed || template.IsWriteProtected)
+            return "The template is write protected.";
+
+        return _boneEditor.StartRefusal(template);
+    }
+
+    /// <summary>
+    /// The unsaved edits of sessions Customize+ ended from outside, one per template: resumed on their template (one undo step) or
+    /// discarded here.
+    /// </summary>
+    private void DrawHeldEdits()
+    {
+        foreach (var held in _editorManager.AllHeldEdits.ToList())
+        {
+            using var id = Im.Id.Push(held.TemplateId.ToString());
+            var template = _manager.GetTemplate(held.TemplateId);
+            var name = _configuration.UISettings.IncognitoMode ? template?.Incognito ?? "a template" : template?.Name ?? held.TemplateName;
+            Ui.Banner($"##held-edits-{held.TemplateId}", Severity.Warning,
+                $"Unsaved edits of {name} ({held.Changes.Count} bones) are kept: {held.Reason}");
+
+            var block = template == null ? "Customize+ no longer has this template." : StartBlock(template);
+            if (Ui.PrimaryButton("Resume editing", enabled: block == null))
+            {
+                if (template!.Node is { } node && (_fileSystem.Selection.Selection == null || Selection != template))
+                    _fileSystem.Selection.Select(node, true);
+                _editorManager.ResumeHeldEdits(held.TemplateId);
+            }
+            Ui.Tooltip("Start the bone editor on the template again, with these edits on top of it as one undo step");
+
+            Im.Line.Same();
+            if (Ui.DangerButton("Discard"))
+                _editorManager.DiscardHeldEdits(held.TemplateId);
+
+            if (block != null)
+                Im.TextWrapped(block);
+
+            Im.Separator();
+        }
+    }
     private void SelectorSelectionChanged()
     {
         if (!_isEditorEnablePending)

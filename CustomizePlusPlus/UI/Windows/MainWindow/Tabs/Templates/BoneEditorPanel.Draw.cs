@@ -68,6 +68,9 @@ public partial class BoneEditorPanel
 
         Im.Cursor.Y = Im.Cursor.Y + style.ItemSpacing.Y;
         Im.TextWrapped("You have unsaved changes in current template, what would you like to do?"u8);
+        //a refused save keeps the editor open and says why here
+        if (_editorManager.IsEditorActive && _editorManager.LastSaveFailure is { } saveFailure)
+            Im.TextWrapped(saveFailure);
         Im.Line.Spacing();
         Im.Separator();
         Im.Line.Spacing();
@@ -75,17 +78,15 @@ public partial class BoneEditorPanel
         var exitedEditor = false;
         Im.Cursor.X = (Im.Window.Width - totalButtonsWidth) / 2;
 
-        if (Im.Button("Save"u8, buttonSize))
+        if (Im.Button("Save"u8, buttonSize) && _editorManager.SaveChangesAndDisableEditor())
         {
-            _editorManager.SaveChangesAndDisableEditor();
             exitedEditor = true;
             Im.Popup.CloseCurrent();
         }
 
         Im.Line.Same();
-        if (Im.Button("Save as a copy"u8, buttonSize))
+        if (Im.Button("Save as a copy"u8, buttonSize) && _editorManager.SaveChangesAndDisableEditor(true))
         {
-            _editorManager.SaveChangesAndDisableEditor(true);
             exitedEditor = true;
             Im.Popup.CloseCurrent();
         }

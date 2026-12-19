@@ -3,8 +3,8 @@
 <Project Sdk="Dalamud.NET.Sdk/15.0.0">
   <PropertyGroup>
     <AssemblyTitle>CustomizePlusPlus</AssemblyTitle>
-    <!-- InternalName stays "CustomizePlus" so sync plugins detect it as Customize+; Dalamud loads <InternalName>.dll -->
-    <AssemblyName>CustomizePlus</AssemblyName>
+    <!-- Dalamud loads <InternalName>.dll next to <InternalName>.json; Customize+ itself is CustomizePlus -->
+    <AssemblyName>CustomizePlusPlus</AssemblyName>
     <RootNamespace>CustomizePlusPlus</RootNamespace>
     <Version>2.0.0.2</Version>
     <Description>Customize++</Description>
@@ -75,7 +75,7 @@
   </ItemGroup>
 
   <ItemGroup>
-    <None Include="CustomizePlus.json">
+    <None Include="CustomizePlusPlus.json">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </None>
   </ItemGroup>

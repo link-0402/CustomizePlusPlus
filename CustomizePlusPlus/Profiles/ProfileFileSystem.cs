@@ -1,72 +1,47 @@
-using CustomizePlusPlus.Core.Services;
+using CustomizePlusPlus.Bridge;
+using CustomizePlusPlus.Profiles.Data;
 using CustomizePlusPlus.Profiles.Events;
-using Dalamud.Interface.ImGuiNotification;
 
 namespace CustomizePlusPlus.Profiles;
 
+/// <summary>
+/// The profile tree the UI shows: laid out like Customize+'s profile tree (<see cref="MirrorTree{T}"/>), with moves and renames
+/// made in it handed to Customize+. Temporary profiles are not in it. Nothing of it is saved by Customize++.
+/// </summary>
 public sealed class ProfileFileSystem : BaseFileSystem, IDisposable
 {
+    private readonly ProfileManager _profileManager;
     private readonly ProfileChanged _profileChanged;
-    private readonly ProfileFileSystemSaver _saver;
+    private readonly MirrorTree<Profile> _tree;
 
     public ProfileFileSystem(
         LunaLogger log,
-        SaveService saveService,
         ProfileManager profileManager,
         ProfileChanged profileChanged)
         : base("ProfileFileSystem", log, true)
     {
+        _profileManager = profileManager;
         _profileChanged = profileChanged;
+        _tree = new MirrorTree<Profile>(this, log, () => profileManager.Profiles.Where(p => !p.IsTemporary), p => p.CplusPath, p => p.Name,
+            profileManager.MoveInTree);
 
-        _saver = new ProfileFileSystemSaver(log, this, saveService, profileManager);
-
+        _profileManager.TreeChanged += _tree.Reconcile;
         _profileChanged.Subscribe(OnProfileChange, ProfileChanged.Priority.ProfileFileSystem);
-        _saver.Load();
+        _tree.Reconcile();
     }
 
     public void Dispose()
     {
+        _profileManager.TreeChanged -= _tree.Reconcile;
         _profileChanged.Unsubscribe(OnProfileChange);
-        _saver.Dispose();
+        _tree.Dispose();
         Selection.Dispose();
     }
 
+    //the tree already holds the node: the manager lays it out before it raises Created
     private void OnProfileChange(in ProfileChanged.Arguments arguments)
     {
-        switch (arguments.Type)
-        {
-            case ProfileChanged.Type.ReloadedAll: _saver.Load(); break;
-            case ProfileChanged.Type.Created:
-                var parent = Root;
-                var folder = arguments.Data as string ?? arguments.Profile!.Path.Folder;
-                if (folder.Length > 0)
-                    try
-                    {
-                        parent = FindOrCreateAllFolders(folder);
-                    }
-                    catch (Exception ex)
-                    {
-                        CustomizePlusPlus.Messager.NotificationMessage(ex,
-                            $"Could not move profile to {folder} because the folder could not be created.",
-                            NotificationType.Error);
-                    }
-
-                var (data, _) = CreateDuplicateDataNode(parent, arguments.Profile!.Path.SortName ?? arguments.Profile.Name, arguments.Profile);
-                Selection.Select(data, true);
-                break;
-            case ProfileChanged.Type.Deleted:
-                if (arguments.Profile!.Node is { } node)
-                {
-                    if (node.Selected)
-                        Selection.UnselectAll();
-                    Delete(node);
-                }
-
-                break;
-            case ProfileChanged.Type.Renamed when arguments.Profile!.Path.SortName is null:
-                RenameWithDuplicates(arguments.Profile.Node!, arguments.Profile.Path.GetIntendedName(arguments.Profile.Name));
-                break;
-                // TODO: Maybe add path changes?
-        }
+        if (arguments.Type is ProfileChanged.Type.Created && arguments.Profile?.Node is { } node)
+            Selection.Select(node, true);
     }
 }

@@ -1,0 +1,18 @@
+{
+	"Author": "Luci",
+	"Name": "Customize++",
+	"Punchline": "A new bone editor for Customize+: a bone map, an on-screen gizmo and more. Needs Customize+ installed.",
+	"Description": "Customize++ needs Customize+ installed and enabled, and builds on it: Customize+ keeps applying your profiles and templates, saving them and answering other plugins, while Customize++ gives you a new window to edit them. Edit your character's bones beyond FFXIV's limits with a bone map, an on-screen bone gizmo, a glow on the part of the body a bone moves, multi-bone editing and per-bone undo. Open it with /c++ or /customize++. Based on Customize+ by Risa and contributors.",
+	"InternalName": "CustomizePlusPlus",
+	"ApplicableVersion": "any",
+	"AssemblyVersion": "2.0.0.2",
+	"RepoUrl": "https://github.com/link-0402/CustomizePlusPlus",
+	"Tags": [
+		"Anamnesis",
+		"Customization",
+		"Appearance",
+		"Character"
+	],
+	"ImageUrls": null,
+	"IconUrl": "https://raw.githubusercontent.com/link-0402/CustomizePlusPlus/main/Data/icon.png"
+}

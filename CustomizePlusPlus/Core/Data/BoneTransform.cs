@@ -1,6 +1,4 @@
 ﻿using CustomizePlusPlus.Core.Extensions;
-using CustomizePlusPlus.Game.Services.GPose.ExternalTools;
-using FFXIVClientStructs.Havok.Common.Base.Math.QsTransform;
 using System.Runtime.Serialization;
 
 namespace CustomizePlusPlus.Core.Data;
@@ -282,59 +280,6 @@ public class BoneTransform
     /// </summary>
     public static float ForDisplay(float value, int precision)
         => Math.Round((double)value, precision) == 0 ? 0 : value;
-
-    public hkQsTransformf ModifyExistingTransform(hkQsTransformf tr)
-    {
-        return ModifyExistingTranslationWithRotation(ModifyExistingRotation(ModifyExistingScale(tr)));
-    }
-
-    public hkQsTransformf ModifyExistingScale(hkQsTransformf tr)
-    {
-        if (PosingModeDetectService.IsAnamnesisScalingFrozen) return tr;
-
-        tr.Scale.X *= Scaling.X;
-        tr.Scale.Y *= Scaling.Y;
-        tr.Scale.Z *= Scaling.Z;
-
-        return tr;
-    }
-
-    public hkQsTransformf ModifyExistingRotation(hkQsTransformf tr)
-    {
-        if (PosingModeDetectService.IsAnamnesisRotationFrozen) return tr;
-
-        var newRotation = Quaternion.Multiply(tr.Rotation.ToQuaternion(), Rotation.ToQuaternion());
-        tr.Rotation.X = newRotation.X;
-        tr.Rotation.Y = newRotation.Y;
-        tr.Rotation.Z = newRotation.Z;
-        tr.Rotation.W = newRotation.W;
-
-        return tr;
-    }
-
-    public hkQsTransformf ModifyExistingTranslationWithRotation(hkQsTransformf tr)
-    {
-        if (PosingModeDetectService.IsAnamnesisPositionFrozen) return tr;
-
-        var adjustedTranslation = Vector4.Transform(Translation, tr.Rotation.ToQuaternion());
-        tr.Translation.X += adjustedTranslation.X;
-        tr.Translation.Y += adjustedTranslation.Y;
-        tr.Translation.Z += adjustedTranslation.Z;
-        tr.Translation.W += adjustedTranslation.W;
-
-        return tr;
-    }
-
-    public hkQsTransformf ModifyExistingTranslation(hkQsTransformf tr)
-    {
-        if (PosingModeDetectService.IsAnamnesisPositionFrozen) return tr;
-
-        tr.Translation.X += Translation.X;
-        tr.Translation.Y += Translation.Y;
-        tr.Translation.Z += Translation.Z;
-
-        return tr;
-    }
 
     /// <summary>
     ///     Clamp all vector values to be within allowed limits.

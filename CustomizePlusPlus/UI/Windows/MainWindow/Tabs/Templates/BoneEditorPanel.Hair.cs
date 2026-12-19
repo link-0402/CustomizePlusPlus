@@ -40,10 +40,10 @@ public partial class BoneEditorPanel
     private List<HairChain>? HairPageChains(out Armature? armature)
     {
         armature = null;
-        if (!_rowsFromSkeleton || !_hasLiveSkeleton || _liveBones.Count == 0 || _editorManager.EditorProfile is not { Armatures.Count: > 0 } profile)
+        if (!_rowsFromSkeleton || !_hasLiveSkeleton || _liveBones.Count == 0 || _editorManager.PreviewArmature is not { } preview)
             return null;
 
-        armature = profile.Armatures[0];
+        armature = preview;
         //built once per skeleton, bone list and race, not every frame
         var skeleton = armature.MainRootBone;
         if (_hairChains != null && IsSkeleton(_hairChainsFrom, skeleton) && _hairChainsRows == _rows.Count && _hairChainsRace == _race)

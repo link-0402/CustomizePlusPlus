@@ -1,28 +1,18 @@
-using CustomizePlusPlus.Armatures.Data;
+using CustomizePlusPlus.Bridge;
 using CustomizePlusPlus.Core.Data;
 using CustomizePlusPlus.Core.Extensions;
-using CustomizePlusPlus.Core.Services;
 using CustomizePlusPlus.Profiles.Enums;
 using CustomizePlusPlus.Templates.Data;
-using Newtonsoft.Json;
-using Newtonsoft.Json.Linq;
 using Penumbra.GameData.Actors;
 
 namespace CustomizePlusPlus.Profiles.Data;
 
-/// <summary>
-///     Encapsulates the user-controlled aspects of a character profile, ie all of
-///     the information that gets saved to disk by the plugin.
-/// </summary>
-public sealed class Profile : ISavable, IFileSystemValue<Profile>
+/// <summary> A character profile as Customize+ holds it (see <see cref="ProfileMirror"/>); Customize+ saves it, Customize++ never does. </summary>
+public sealed class Profile : IFileSystemValue<Profile>
 {
-    public const int Version = Constants.ProfileVersion;
-
     private static int _nextGlobalId;
 
     private readonly int _localId;
-
-    public List<Armature> Armatures = new();
 
     public List<ActorIdentifier> Characters { get; set; } = new();
 
@@ -66,6 +56,32 @@ public sealed class Profile : ISavable, IFileSystemValue<Profile>
 
     public IFileSystemData<Profile>? Node { get; set; }
 
+    /// <summary> Mirrored profiles: the path in Customize+'s profile tree ("Folder/Name") as last read, empty for temporary ones. </summary>
+    internal string CplusPath { get; set; } = string.Empty;
+
+    /// <summary> Mirrored profiles: the folder part of <see cref="CplusPath"/>, empty at the root. </summary>
+    internal string CplusFolder { get; set; } = string.Empty;
+
+    /// <summary> Mirrored profiles: <see cref="Characters"/> as Customize+ holds them, in the same order. </summary>
+    internal IReadOnlyList<CplusActorData> CplusCharacters { get; set; } = [];
+
+    /// <summary>
+    /// Mirrored profiles: Customize+'s template ids in its order, including any our template list doesn't have (which
+    /// <see cref="Templates"/> leaves out); null for a profile that isn't mirrored.
+    /// </summary>
+    internal IReadOnlyList<Guid>? CplusTemplateIds { get; set; }
+
+    /// <summary> Mirrored profiles: for each of <see cref="Templates"/>, its index in <see cref="CplusTemplateIds"/>. </summary>
+    internal IReadOnlyList<int>? CplusTemplateIndices { get; set; }
+
+    /// <summary> Customize+'s ids of the profile's templates in its order: <see cref="CplusTemplateIds"/>, or ours for a profile that isn't mirrored. </summary>
+    internal IReadOnlyList<Guid> LiveTemplateIds
+        => CplusTemplateIds ?? Templates.Select(t => t.UniqueId).ToList();
+
+    /// <summary> Customize+'s index of our template at <paramref name="index"/>, which a template we don't have may shift. </summary>
+    internal int LiveTemplateIndex(int index)
+        => CplusTemplateIndices is { } indices && index >= 0 && index < indices.Count ? indices[index] : index;
+
     string IFileSystemValue.DisplayName
         => Name;
 
@@ -98,104 +114,6 @@ public sealed class Profile : ISavable, IFileSystemValue<Profile>
         return $"Profile '{Name.Incognify()}' on {string.Join(',', Characters.Select(x => x.Incognito(null)))} [{UniqueId}]";
     }
 
-    #region Serialization
-
-    public JObject JsonSerialize()
-    {
-        var ret = new JObject()
-        {
-            ["Version"] = Version,
-            ["UniqueId"] = UniqueId,
-            ["CreationDate"] = CreationDate,
-            ["ModifiedDate"] = ModifiedDate,
-            ["Characters"] = SerializeCharacters(),
-            ["Name"] = Name,
-            ["Enabled"] = Enabled,
-            ["IsWriteProtected"] = IsWriteProtected,
-            ["Priority"] = Priority,
-            ["Source"] = (int)Source,
-            ["Templates"] = SerializeTemplates()
-        };
-
-        return ret;
-    }
-
-    private JArray SerializeTemplates()
-    {
-        var ret = new JArray();
-        foreach (var template in Templates)
-        {
-            ret.Add(new JObject()
-            {
-                ["TemplateId"] = template.UniqueId,
-                ["Enabled"] = !DisabledTemplates.Contains(template.UniqueId)
-            });
-        }
-        return ret;
-    }
-
-    private JArray SerializeCharacters()
-    {
-        var ret = new JArray();
-        foreach (var character in Characters)
-        {
-            ret.Add(character.ToJson());
-        }
-        return ret;
-    }
-
-    #endregion
-
-    //Loading is in ProfileManager
-
-    #region ISavable
-
-    public string ToFilePath(FilenameService fileNames)
-        => fileNames.ProfileFile(this);
-
-    public void Save(Stream stream)
-    {
-        //saving of temporary profiles is not allowed
-        if (IsTemporary)
-            return;
-
-        //todo: replace with Utf8JsonWriter
-        using var writer = new StreamWriter(stream, null, -1, true); //stream should be left open as per luna docs
-        using var j = new JsonTextWriter(writer)
-        {
-            Formatting = Formatting.Indented,
-        };
-        var obj = JsonSerialize();
-        WriteFileSystemPath(obj);
-        obj.WriteTo(j);
-    }
-
-    public string LogName(string fileName)
-        => System.IO.Path.GetFileNameWithoutExtension(fileName);
-
-    #endregion
-
     public string Identifier
         => UniqueId.ToString();
-
-    internal static void ReadFileSystemPath(JObject obj, DataPath path)
-    {
-        if (obj["FileSystemPath"] is not JObject pathObj)
-            return;
-
-        path.Folder = pathObj["Folder"]?.ToObject<string>() ?? string.Empty;
-        path.SortName = pathObj["SortName"]?.ToObject<string>();
-    }
-
-    private void WriteFileSystemPath(JObject obj)
-    {
-        if (Path.IsDefault)
-            return;
-
-        obj["FileSystemPath"] = new JObject
-        {
-            ["Folder"] = Path.Folder,
-            ["SortName"] = Path.SortName,
-        };
-    }
 }

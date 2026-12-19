@@ -4,7 +4,7 @@ namespace CustomizePlusPlus.Profiles;
 
 /// <summary>
 /// Works out which of a profile's templates each bone comes from. Templates apply top to bottom, disabled ones are
-/// skipped, and a later template takes the whole bone (its full transform), as <see cref="Armatures.Data.Armature.RebuildBoneTemplateBinding"/> binds them.
+/// skipped, and a later template takes the whole bone (its full transform), as Customize+ binds them.
 /// </summary>
 public static class TemplateStack
 {

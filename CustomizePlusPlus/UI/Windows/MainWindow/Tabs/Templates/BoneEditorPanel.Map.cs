@@ -78,14 +78,12 @@ public partial class BoneEditorPanel
         _rowsFromSkeleton = false;
 
         IEnumerable<BoneEditRow> rows;
-        if (_editorManager.IsEditorActive && _editorManager.EditorProfile != null && _editorManager.EditorProfile.Armatures.Count > 0)
+        if (_editorManager.PreviewArmature is { } armature && _editorManager.CurrentlyEditedTemplate is { } edited)
         {
-            var armature = _editorManager.EditorProfile.Armatures[0];
             _rowsFromSkeleton = _isShowLiveBones;
             rows = _isShowLiveBones
-                ? armature.GetAllBones().Select(x => new BoneEditRow(x))
-                : armature.BoneTemplateBinding.Where(x => x.Value.Bones.ContainsKey(x.Key))
-                    .Select(x => new BoneEditRow(x.Key, x.Value.Bones[x.Key]));
+                ? BoneEditRow.FromSkeleton(armature.GetAllBones(), edited.Bones)
+                : edited.Bones.Select(x => new BoneEditRow(x.Key, x.Value));
 
             foreach (var bone in armature.GetAllBones())
             {

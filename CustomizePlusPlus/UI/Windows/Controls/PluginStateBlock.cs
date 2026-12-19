@@ -1,8 +1,7 @@
-﻿using CustomizePlusPlus.Api;
+﻿using CustomizePlusPlus.Bridge;
 using CustomizePlusPlus.Configuration.Data;
 using CustomizePlusPlus.Core.Helpers;
 using CustomizePlusPlus.Core.Services;
-using CustomizePlusPlus.Game.Services;
 using CustomizePlusPlus.UI.Windows.MainWindow.Tabs.Templates;
 using LinkUi;
 
@@ -12,25 +11,25 @@ public class PluginStateBlock
 {
     private readonly BoneEditorPanel _boneEditorPanel;
     private readonly PluginConfiguration _configuration;
-    private readonly GameStateService _gameStateService;
     private readonly HookingService _hookingService;
-    private readonly CustomizePlusPlusIpc _ipcService;
-    private readonly PcpService _pcpService;
+    private readonly CplusBridge _bridge;
+    private readonly CplusSettings _cplusSettings;
+
+    //the untested Customize+ version noted this session: shown for the rest of it, then never again for that version
+    private string? _untestedNoteVersion;
 
     public PluginStateBlock(
         BoneEditorPanel boneEditorPanel,
         PluginConfiguration configuration,
-        GameStateService gameStateService,
         HookingService hookingService,
-        CustomizePlusPlusIpc ipcService,
-        PcpService pcpService)
+        CplusBridge bridge,
+        CplusSettings cplusSettings)
     {
         _boneEditorPanel = boneEditorPanel;
         _configuration = configuration;
-        _gameStateService = gameStateService;
         _hookingService = hookingService;
-        _ipcService = ipcService;
-        _pcpService = pcpService;
+        _bridge = bridge;
+        _cplusSettings = cplusSettings;
     }
 
     /// <summary> Draws the plugin's most important state message as a full-width banner, or nothing when all is well. </summary>
@@ -40,15 +39,19 @@ public class PluginStateBlock
         string? message = null;
         string? hoverInfo = null;
 
-        if (_hookingService.RenderHookFailed || _hookingService.MovementHookFailed)
+        if (_bridge.State != CplusBridgeState.Ready)
+        {
+            (severity, message, hoverInfo) = BridgeMessage();
+        }
+        else if (_hookingService.RenderHookFailed)
         {
             severity = PluginStateSeverity.Error;
             message = "Detected failure in game hooks. Customize++ disabled.";
         }
-        else if (!_configuration.PluginEnabled)
+        else if (!_cplusSettings[CplusSetting.PluginEnabled])
         {
             severity = PluginStateSeverity.Warning;
-            message = "Plugin is disabled, template bone editing is not available.";
+            message = "Customize+ is disabled in its settings: it applies no profile, and template bone editing is not available.";
         }
         else if (_boneEditorPanel.IsEditorActive)
         {
@@ -65,20 +68,10 @@ public class PluginStateBlock
                 message = $"Editor is active.{(_boneEditorPanel.HasChanges ? " You have unsaved changes, finish template bone editing to open save/revert dialog." : string.Empty)}";
             }
         }
-        else if (_gameStateService.GameInPosingMode())
+        else if (UntestedVersionNote() is { } note)
         {
-            severity = PluginStateSeverity.Warning;
-            message = "GPose active. Compatibility with posing tools is limited.";
-        }
-        else if (_ipcService.IPCFailed) //this is a low priority error
-        {
-            severity = PluginStateSeverity.Error;
-            message = "Detected failure in IPC. Integrations with other plugins will not function.";
-        }
-        else if (_pcpService.IsEnabled && !_pcpService.IsPenumbraAvailable)
-        {
-            severity = PluginStateSeverity.Error;
-            message = "Unable to connect to Penumbra. PCP integration will not function.";
+            severity = PluginStateSeverity.Normal;
+            message = note;
         }
         else if (VersionHelper.IsTesting)
         {
@@ -93,6 +86,35 @@ public class PluginStateBlock
         Ui.Banner("##cplus-plugin-state", ToBannerSeverity(severity), message);
         if (hoverInfo != null)
             Ui.Tooltip(hoverInfo);
+    }
+
+    private (PluginStateSeverity, string, string?) BridgeMessage()
+        => _bridge.State switch
+        {
+            CplusBridgeState.NotLoaded => (PluginStateSeverity.Error, "Customize+ is not installed or not enabled. Customize++ needs it.", _bridge.FailureReason),
+            CplusBridgeState.Loading   => (PluginStateSeverity.Normal, "Waiting for Customize+ to finish loading...", _bridge.FailureReason),
+            _ => (PluginStateSeverity.Error,
+                $"This version of Customize+ is not supported: {_bridge.FailureReason} Customize++ needs an update. What changed:\n"
+              + string.Join("\n", _bridge.MissingMembers), null),
+        };
+
+    //once per Customize+ version other than the tested one
+    private string? UntestedVersionNote()
+    {
+        if (_bridge.IsTestedVersion || _bridge.Version?.ToString() is not { } version)
+            return null;
+
+        if (_untestedNoteVersion != version)
+        {
+            if (_configuration.UISettings.NotedCplusVersion == version)
+                return null;
+
+            _untestedNoteVersion = version;
+            _configuration.UISettings.NotedCplusVersion = version;
+            _configuration.Save();
+        }
+
+        return $"Customize+ {version} is running; this Customize++ was tested with {CplusLocator.TestedVersion}. Everything it needs is there, but if something misbehaves, say which Customize+ version you have.";
     }
 
     private static Severity ToBannerSeverity(PluginStateSeverity severity)

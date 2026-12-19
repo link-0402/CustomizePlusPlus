@@ -14,12 +14,6 @@ internal static class BoneInfluenceMath
     /// <summary> Default glow colour, a light blue that stands out on skin and stays apart from the gizmo's axis colours. Alpha is the strength. </summary>
     public static readonly Vector4 DefaultColor = new(0.45f, 0.8f, 1f, 0.8f);
 
-    /// <summary> The yellow the glow first shipped with; it barely showed on skin. </summary>
-    public static readonly Vector4 FirstDefaultColor = new(1f, 0.82f, 0.45f, 0.35f);
-
-    /// <summary> The light blue at 0.35 strength that followed; still too faint to see. </summary>
-    public static readonly Vector4 SecondDefaultColor = new(0.45f, 0.8f, 1f, 0.35f);
-
     /// <summary> Seconds from one pulse peak to the next. </summary>
     public const float PulsePeriod = 1.4f;
 
@@ -28,12 +22,6 @@ internal static class BoneInfluenceMath
 
     /// <summary> How far the colour goes towards white at the top of a pulse. </summary>
     public const float PulseWhiten = 0.35f;
-
-    /// <summary> A saved colour that is still an earlier default becomes the current default, any other colour is kept. </summary>
-    public static Vector4 ReplaceOldDefaultColor(Vector4 saved)
-        => Vector4.DistanceSquared(saved, FirstDefaultColor) < 1e-6f || Vector4.DistanceSquared(saved, SecondDefaultColor) < 1e-6f
-            ? DefaultColor
-            : saved;
 
     /// <summary>
     /// The glow colour at <paramref name="seconds"/>: the strength swings between <see cref="PulseLow"/> of the colour's alpha and the

@@ -448,18 +448,6 @@ public class BoneInfluenceTests
         => Assert.Equal(expected, BoneInfluenceFiles.StripPenumbraPrefix(path));
 
     [Fact]
-    public void ReplaceOldDefaultColor_SwapsOnlyEarlierDefaults()
-    {
-        //as they come back from the saved json
-        Assert.Equal(BoneInfluenceMath.DefaultColor, BoneInfluenceMath.ReplaceOldDefaultColor(new Vector4(1.0f, 0.82f, 0.45f, 0.35f)));
-        Assert.Equal(BoneInfluenceMath.DefaultColor, BoneInfluenceMath.ReplaceOldDefaultColor(new Vector4(0.45f, 0.8f, 1.0f, 0.35f)));
-
-        var picked = new Vector4(1.0f, 0.82f, 0.45f, 0.5f);
-        Assert.Equal(picked, BoneInfluenceMath.ReplaceOldDefaultColor(picked));
-        Assert.Equal(BoneInfluenceMath.DefaultColor, BoneInfluenceMath.ReplaceOldDefaultColor(BoneInfluenceMath.DefaultColor));
-    }
-
-    [Fact]
     public void PulseColor_PeaksAtTheFullColourAndDipsToPulseLow()
     {
         var color = new Vector4(0.4f, 0.6f, 1f, 0.8f);

@@ -12,11 +12,6 @@ internal static class Constants
     public const int ConfigurationVersion = 6;
 
     /// <summary>
-    /// Version of the profile files, when increased new loading/saving code should be implemented.
-    /// </summary>
-    public const int ProfileVersion = 6;
-
-    /// <summary>
     /// Version of the template files, when increased new loading/saving code should be implemented.
     /// </summary>
     public const int TemplateVersion = 7;
@@ -77,15 +72,9 @@ internal static class Constants
     public const int TruePoseIndex = 0;
 
     /// <summary>
-    /// Main render hook address
+    /// Main render hook address, the function Customize+ applies its transforms in
     /// </summary>
     public const string RenderHookAddress = "E8 ?? ?? ?? ?? 48 81 C3 ?? ?? ?? ?? BF ?? ?? ?? ?? 33 ED";
-
-    /// <summary>
-    /// Movement hook address, used for position offset and other changes which cannot be done in main hook
-    /// Client::Game::Object::GameObject_UpdateVisualPosition
-    /// </summary>
-    public const string MovementHookAddress = "E8 ?? ?? ?? ?? 84 DB 74 3A";
 
     internal static class Colors
     {

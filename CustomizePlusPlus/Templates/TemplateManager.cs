@@ -1,171 +1,115 @@
+using CustomizePlusPlus.Bridge;
 using CustomizePlusPlus.Core.Data;
 using CustomizePlusPlus.Core.Events;
-using CustomizePlusPlus.Core.Helpers;
-using CustomizePlusPlus.Core.Services;
 using CustomizePlusPlus.Templates.Data;
 using CustomizePlusPlus.Templates.Events;
-using Newtonsoft.Json.Linq;
 
 namespace CustomizePlusPlus.Templates;
 
+/// <summary>
+/// Customize+'s templates, mirrored (<see cref="TemplateMirror"/>): the list is read through the <see cref="CplusBridge"/> and kept
+/// current from Customize+'s events, and every change is made by Customize+ on its own template, which saves it. Customize++
+/// stores no templates of its own. While Customize+ isn't reachable the list is empty and changes do nothing.
+/// Templates not in the list (the editor's working copy, imports being parsed) are changed in memory only.
+/// </summary>
 public class TemplateManager : IDisposable
 {
-    private readonly SaveService _saveService;
+    private readonly CplusBridge _bridge;
     private readonly Logger _logger;
     private readonly TemplateChanged _event;
     private readonly ReloadEvent _reloadEvent;
-
-    private readonly List<Template> _templates = new();
+    private readonly TemplateMirror _mirror = new();
 
     public IReadOnlyList<Template> Templates
-        => _templates;
+        => _mirror.Templates;
+
+    /// <summary> A template appeared, went, or changed its name or path in Customize+'s tree: <see cref="TemplateFileSystem"/> follows. </summary>
+    internal event Action? TreeChanged;
 
     public TemplateManager(
-        SaveService saveService,
+        CplusBridge bridge,
         Logger logger,
         TemplateChanged @event,
         ReloadEvent reloadEvent)
     {
-        _saveService = saveService;
+        _bridge = bridge;
         _logger = logger;
         _event = @event;
         _reloadEvent = reloadEvent;
         _reloadEvent.Subscribe(OnReload, ReloadEvent.Priority.TemplateManager);
+        _bridge.StateChanged += LoadTemplates;
+        _bridge.TemplateChanged += OnCplusTemplateChanged;
+        _bridge.TreeChanged += OnCplusTreeChanged;
+        _bridge.Tick += OnBridgeTick;
 
-        CreateTemplateFolder(saveService);
         LoadTemplates();
     }
 
     public void Dispose()
     {
         _reloadEvent.Unsubscribe(OnReload);
+        _bridge.StateChanged -= LoadTemplates;
+        _bridge.TemplateChanged -= OnCplusTemplateChanged;
+        _bridge.TreeChanged -= OnCplusTreeChanged;
+        _bridge.Tick -= OnBridgeTick;
     }
 
-    public Template? GetTemplate(Guid templateId) => _templates.FirstOrDefault(d => d.UniqueId == templateId);
+    private ICplusWrites Writes
+        => _bridge;
 
+    public Template? GetTemplate(Guid templateId)
+        => _mirror.Get(templateId);
+
+    /// <summary> Whether <paramref name="template"/> is one of Customize+'s templates as mirrored here, which writes go to. </summary>
+    internal bool IsMirrored(Template template)
+        => _mirror.Contains(template);
+
+    /// <summary> Read the whole list from Customize+ again (empty while it isn't reachable, unchanged when the read fails). </summary>
     public void LoadTemplates()
     {
-        _logger.Information("Loading templates...");
-
-        _templates.Clear();
-        List<(Template, string)> invalidNames = new();
-        foreach (var filename in _saveService.FileNames.Templates()) //todo: 26/09/08 this is not in line with glamourer implementation, see DesignManager in glamourer.
-        {
-            _logger.Debug($"Reading template {filename}");
-            try
-            {
-                var text = File.ReadAllText(filename);
-                var data = JObject.Parse(text);
-                var template = Template.Load(data);
-                if (template.UniqueId.ToString() != Path.GetFileNameWithoutExtension(filename))
-                    invalidNames.Add((template, filename));
-                if (_templates.Any(f => f.UniqueId == template.UniqueId))
-                    throw new Exception($"ID {template.UniqueId} was not unique.");
-
-                PruneUneditedBones(template);
-
-                template.Index = _templates.Count;
-
-                _templates.Add(template);
-            }
-            catch (Exception ex)
-            {
-                _logger.Error($"Could not load template, skipped:\n{ex}");
-                //++skipped;
-            }
-        }
-
-        var failed = MoveInvalidNames(invalidNames);
-        if (invalidNames.Count > 0)
-            _logger.Information(
-                $"Moved {invalidNames.Count - failed} templates to correct names.{(failed > 0 ? $" Failed to move {failed} templates to correct names." : string.Empty)}");
-
-        _logger.Information("Templates load complete");
-        _event.Invoke(new TemplateChanged.Arguments(TemplateChanged.Type.ReloadedAll, null, null));
+        if (ApplyList(reload: true))
+            _logger.Debug($"Mirrored {_mirror.Templates.Count} templates from Customize+ ({_bridge.State}).");
     }
 
-    public Template Create(string name, Dictionary<string, BoneTransform>? bones, bool handlePath)
-    {
-        var (actualName, path) = NameParsingHelper.ParseName(name, handlePath);
-        var template = new Template
-        {
-            CreationDate = DateTimeOffset.UtcNow,
-            ModifiedDate = DateTimeOffset.UtcNow,
-            UniqueId = CreateNewGuid(),
-            Name = actualName,
-            Bones = bones != null && bones.Count > 0 ? new Dictionary<string, BoneTransform>(bones) : new(),
-            Index = _templates.Count
-        };
+    /// <summary> Read every template again, no reload: Customize+ changes some without an event (bones pruned when its editor saves). </summary>
+    internal void RefreshAll()
+        => ApplyList(reload: false);
 
-        if (template.Bones.Count > 0)
-            PruneUneditedBones(template);
+    public Template? Create(string name, Dictionary<string, BoneTransform>? bones, bool handlePath)
+        => Created(Writes.CreateTemplate(name, bones, handlePath), "create");
 
-        _templates.Add(template);
-        _logger.Debug($"Added new template {template.UniqueId}.");
-
-        _saveService.ImmediateSave(template);
-
-        _event.Invoke(new TemplateChanged.Arguments(TemplateChanged.Type.Created, template, path));
-
-        return template;
-    }
-
-    public Template Create(string name, bool handlePath)
-    {
-        return Create(name, null, handlePath);
-    }
+    public Template? Create(string name, bool handlePath)
+        => Create(name, null, handlePath);
 
     /// <summary>
-    /// Create a new template by cloning passed template
+    /// Create a new template by cloning passed template. A template Customize+ doesn't have (an import) is created from its bones.
     /// </summary>
-    /// <returns></returns>
-    public Template Clone(Template clone, string name, bool handlePath)
-    {
-        var (actualName, path) = NameParsingHelper.ParseName(name, handlePath);
-        var template = new Template(clone)
-        {
-            CreationDate = DateTimeOffset.UtcNow,
-            ModifiedDate = DateTimeOffset.UtcNow,
-            UniqueId = CreateNewGuid(),
-            Name = actualName,
-            Index = _templates.Count
-        };
-
-        _templates.Add(template);
-        _logger.Debug($"Added new template {template.UniqueId} by cloning.");
-
-        _saveService.ImmediateSave(template);
-
-        _event.Invoke(new TemplateChanged.Arguments(TemplateChanged.Type.Created, template, path));
-
-        return template;
-    }
+    public Template? Clone(Template clone, string name, bool handlePath)
+        => IsMirrored(clone)
+            ? Created(Writes.CloneTemplate(clone.UniqueId, name, handlePath), "clone")
+            : Create(name, clone.Bones.Where(b => b.Value.IsEdited()).ToDictionary(b => b.Key, b => new BoneTransform(b.Value)), handlePath);
 
     /// <summary>
     /// Move the given bones of <paramref name="source"/> into a new template, removing them from the source
     /// </summary>
     /// <returns>The new template</returns>
-    public Template SplitOff(Template source, IReadOnlyCollection<string> bones, string name)
+    public Template? SplitOff(Template source, IReadOnlyCollection<string> bones, string name)
     {
         if (source.IsWriteProtected)
             throw new InvalidOperationException("Cannot split bones off a write-protected template.");
 
-        var taken = TemplateSplitMerge.Split(source, bones);
-        if (taken.Count == 0)
-            throw new InvalidOperationException("None of the bones to split off are in the template.");
+        //like every other write: the source must be Customize+'s, or its bones would be removed from nothing
+        if (!IsMirrored(source))
+            throw new InvalidOperationException("Customize+ does not have this template.");
 
-        //the new template is created first, so a failure midway cannot lose bones
-        var template = Create(name, taken, true);
-        RemoveBones(source, taken.Keys);
-
-        return template;
+        return Created(CplusComposer.SplitOff(Writes, source, bones, name), "split off");
     }
 
     /// <summary>
     /// Create a new template combining the bones of <paramref name="ordered"/>, see <see cref="TemplateSplitMerge.Merge"/>. The sources stay as they are.
     /// </summary>
-    public Template Merge(IReadOnlyList<Template> ordered, string name)
-        => Create(name, TemplateSplitMerge.Merge(ordered).Bones, true);
+    public Template? Merge(IReadOnlyList<Template> ordered, string name)
+        => Created(CplusComposer.Merge(Writes, ordered, name), "merge");
 
     /// <summary>
     /// Rename template
@@ -173,17 +117,10 @@ public class TemplateManager : IDisposable
     public void Rename(Template template, string newName)
     {
         newName = newName.Trim();
-
-        var oldName = template.Name;
-        if (oldName == newName)
+        if (template.Name == newName)
             return;
 
-        template.Name = newName;
-
-        SaveTemplate(template);
-
-        _logger.Debug($"Renamed template {template.UniqueId}.");
-        _event.Invoke(new TemplateChanged.Arguments(TemplateChanged.Type.Renamed, template, oldName));
+        Write(template, "rename", id => Writes.RenameTemplate(id, newName));
     }
 
     /// <summary>
@@ -191,17 +128,7 @@ public class TemplateManager : IDisposable
     /// </summary>
     /// <param name="template"></param>
     public void Delete(Template template)
-    {
-        foreach (var tpl in _templates.Skip(template.Index + 1))
-        {
-            --tpl.Index;
-        }
-
-        _templates.RemoveAt(template.Index);
-
-        _saveService.ImmediateDelete(template);
-        _event.Invoke(new TemplateChanged.Arguments(TemplateChanged.Type.Deleted, template, null));
-    }
+        => Write(template, "delete", Writes.DeleteTemplate);
 
     /// <summary>
     /// Set write protection state for template
@@ -211,53 +138,68 @@ public class TemplateManager : IDisposable
         if (template.IsWriteProtected == value)
             return;
 
-        template.IsWriteProtected = value;
-
-        SaveTemplate(template);
-
-        _logger.Debug($"Set template {template.UniqueId} to {(value ? string.Empty : "no longer be ")} write-protected.");
-        _event.Invoke(new TemplateChanged.Arguments(TemplateChanged.Type.WriteProtection, template, value));
+        Write(template, "write-protect", id => Writes.SetTemplateWriteProtection(id, value));
     }
 
     /// <summary>
-    /// Copy bone data from source template to target template and queue a save for target template
+    /// Make the bones of <paramref name="targetTemplate"/> those of <paramref name="sourceTemplate"/>; Customize+ saves the target.
     /// </summary>
-    /// <param name="targetTemplate"></param>
-    /// <param name="sourceTemplate"></param>
     public void ApplyBoneChangesAndSave(Template targetTemplate, Template sourceTemplate)
     {
         _logger.Debug($"Copying bones from {sourceTemplate.Name} to {targetTemplate.Name}");
+        if (IsMirrored(targetTemplate))
+        {
+            Write(targetTemplate, "save the bones of", id => Writes.SetTemplateBones(id, sourceTemplate.Bones));
+            return;
+        }
+
         var deletedBones = targetTemplate.Bones.Keys.Except(sourceTemplate.Bones.Keys).ToList();
         foreach (var kvPair in sourceTemplate.Bones)
-        {
             ModifyBoneTransform(targetTemplate, kvPair.Key, kvPair.Value);
-        }
 
         foreach (var boneName in deletedBones)
-        {
             DeleteBoneTransform(targetTemplate, boneName);
-        }
-
-        SaveTemplate(targetTemplate);
     }
 
     /// <summary>
-    /// Remove bones from template and queue a save for it
+    /// Remove bones from template, saved by Customize+ in one go
     /// </summary>
     public void RemoveBones(Template template, IEnumerable<string> boneNames)
     {
-        foreach (var boneName in boneNames)
+        if (IsMirrored(template))
         {
-            DeleteBoneTransform(template, boneName);
+            if (!CplusComposer.RemoveBones(Writes, template, boneNames))
+                _logger.Warning($"Customize+ did not remove bones from template {template.UniqueId}.");
+            return;
         }
 
-        SaveTemplate(template);
+        foreach (var boneName in boneNames)
+            DeleteBoneTransform(template, boneName);
     }
 
     //Creates, updates or deletes bone transform
     //not to be used on editor-related features by anything but TemplateEditorManager
+    //a mirrored template is changed by Customize+ and saved; others (the editor's working copy) in memory only
     public bool ModifyBoneTransform(Template template, string boneName, BoneTransform transform)
     {
+        if (IsMirrored(template))
+        {
+            var bones = new Dictionary<string, BoneTransform>(template.Bones);
+            if (transform.IsEdited(true)) //true here to allow values of bones with propagations on to cross 0 during editing
+            {
+                if (bones.TryGetValue(boneName, out var current) && CplusConvert.SameBone(current, transform))
+                    return false;
+
+                bones[boneName] = new BoneTransform(transform);
+            }
+            else if (!bones.Remove(boneName))
+            {
+                return false;
+            }
+
+            return Write(template, "change a bone of", id => Writes.SetTemplateBones(id, bones));
+        }
+
         if (template.Bones.TryGetValue(boneName, out var boneTransform)
             && boneTransform != null)
         {
@@ -304,7 +246,18 @@ public class TemplateManager : IDisposable
         if (template.Source == source)
             return;
 
-        SaveTemplate(template, source);
+        Write(template, "set the source of", id => Writes.SetTemplateSource(id, source));
+    }
+
+    /// <summary>
+    /// Move <paramref name="template"/>'s node in Customize+'s tree, or the folder <paramref name="levelsUp"/> levels above it, to
+    /// <paramref name="newPath"/>. Customize+'s tree raises no template event for it, so the paths are read again here.
+    /// </summary>
+    internal bool MoveInTree(Template template, int levelsUp, string newPath)
+    {
+        var done = Write(template, "move", id => Writes.MoveInTree(false, id, levelsUp, newPath));
+        ApplyList(reload: false);
+        return done;
     }
 
     private void DeleteBoneTransform(Template template, string boneName)
@@ -318,26 +271,117 @@ public class TemplateManager : IDisposable
         _event.Invoke(new TemplateChanged.Arguments(TemplateChanged.Type.DeletedBone, template, boneName));
     }
 
-    private void PruneUneditedBones(Template template)
+    //Customize+'s event normally updated the mirror already; reading the item again covers a missed or unidentifiable one
+    private Template? Created(Guid? id, string what)
     {
-        foreach (var kvp in template.Bones)
+        if (id is not { } created)
         {
-            if (!kvp.Value.IsEdited())
-            {
-                template.Bones.Remove(kvp.Key);
-            }
+            _logger.Warning($"Customize+ did not {what} a template ({_bridge.State}).");
+            return null;
         }
+
+        Refresh(created);
+        return _mirror.Get(created);
     }
 
-    private void SaveTemplate(Template template, DataSource source = DataSource.User)
+    private bool Write(Template template, string what, Func<Guid, bool> write)
     {
-        PruneUneditedBones(template);
+        if (!IsMirrored(template))
+        {
+            _logger.Warning($"Cannot {what} template {template.UniqueId}: Customize+ does not have it.");
+            return false;
+        }
 
-        if (template.Source != source)
-            template.Source = source;
+        if (!write(template.UniqueId))
+        {
+            _logger.Warning($"Customize+ did not {what} template {template.UniqueId} ({_bridge.State}).");
+            return false;
+        }
 
-        template.ModifiedDate = DateTimeOffset.UtcNow;
-        _saveService.QueueSave(template);
+        Refresh(template.UniqueId);
+        return true;
+    }
+
+    /// <summary> Read one template from Customize+ again. A failed read leaves the mirror as it is: only a Customize+ that is gone empties it. </summary>
+    internal void Refresh(Guid id)
+    {
+        if (_bridge.TryReadTemplate(id, out var data))
+            Publish(data != null ? _mirror.Apply(data) : _mirror.Remove(id));
+    }
+
+    private bool ApplyList(bool reload)
+    {
+        if (_bridge.ReadTemplates() is not { } templates)
+        {
+            _logger.Warning("Reading Customize+'s templates failed; the list stays as it was.");
+            return false;
+        }
+
+        Publish(_mirror.ApplyAll(templates, reload));
+        return true;
+    }
+
+    /// <summary> Once a second: read again what Customize+ changed without an event (its source, bones it pruned on its own saves). </summary>
+    private void OnBridgeTick()
+    {
+        if (_bridge.ReadTemplateStamps() is not { } live)
+            return;
+
+        var ours = _mirror.Templates.Select(t => new CplusStamp(t.UniqueId, t.ModifiedDate, (int)t.Source, t.Bones.Count)).ToList();
+        var (wholeList, items) = CplusStamps.Compare(live, ours);
+        if (wholeList)
+        {
+            ApplyList(reload: false);
+            return;
+        }
+
+        foreach (var id in items)
+            Refresh(id);
+    }
+
+    private void OnCplusTemplateChanged(CplusChange change)
+    {
+        if (change.TypeName == nameof(TemplateChanged.Type.ReloadedAll) || change.ItemId == Guid.Empty)
+        {
+            ApplyList(change.TypeName == nameof(TemplateChanged.Type.ReloadedAll));
+            return;
+        }
+
+        //Customize+'s editor events name the edited template, whose own data didn't change: reading it again finds nothing new
+        Refresh(change.ItemId);
+    }
+
+    private void OnCplusTreeChanged(bool isProfile)
+    {
+        if (!isProfile)
+            ApplyList(reload: false);
+    }
+
+    private void Publish(TemplateMirror.Result result)
+    {
+        if (result.TreeChanged)
+        {
+            try
+            {
+                TreeChanged?.Invoke();
+            }
+            catch (Exception ex)
+            {
+                _logger.Error($"Updating the template tree failed:\n{ex}");
+            }
+        }
+
+        foreach (var arguments in result.Events)
+        {
+            try
+            {
+                _event.Invoke(arguments);
+            }
+            catch (Exception ex)
+            {
+                _logger.Error($"A TemplateChanged subscriber failed on {arguments.Type}:\n{ex}");
+            }
+        }
     }
 
     private void OnReload(in ReloadEvent.Arguments args)
@@ -349,58 +393,5 @@ public class TemplateManager : IDisposable
 
         _logger.Debug("Reload event received");
         LoadTemplates();
-    }
-
-    private static void CreateTemplateFolder(SaveService service)
-    {
-        var ret = service.FileNames.TemplateDirectory;
-        if (Directory.Exists(ret))
-            return;
-
-        try
-        {
-            Directory.CreateDirectory(ret);
-        }
-        catch (Exception ex)
-        {
-            CustomizePlusPlus.Logger.Error($"Could not create template directory {ret}:\n{ex}");
-        }
-    }
-
-    /// <summary> Move all files that were discovered to have names not corresponding to their identifier to correct names, if possible. </summary>
-    /// <returns>The number of files that could not be moved.</returns>
-    private int MoveInvalidNames(IEnumerable<(Template, string)> invalidNames)
-    {
-        var failed = 0;
-        foreach (var (template, name) in invalidNames)
-        {
-            try
-            {
-                var correctName = _saveService.FileNames.TemplateFile(template);
-                File.Move(name, correctName, false);
-                _logger.Information($"Moved invalid template file from {Path.GetFileName(name)} to {Path.GetFileName(correctName)}.");
-            }
-            catch (Exception ex)
-            {
-                ++failed;
-                _logger.Error($"Failed to move invalid template file from {Path.GetFileName(name)}:\n{ex}");
-            }
-        }
-
-        return failed;
-    }
-
-    /// <summary>
-    /// Create new guid until we find one which isn't used by existing template
-    /// </summary>
-    /// <returns></returns>
-    private Guid CreateNewGuid()
-    {
-        while (true)
-        {
-            var guid = Guid.NewGuid();
-            if (_templates.All(d => d.UniqueId != guid))
-                return guid;
-        }
     }
 }

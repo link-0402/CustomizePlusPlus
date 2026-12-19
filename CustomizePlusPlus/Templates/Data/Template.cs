@@ -1,17 +1,13 @@
 using CustomizePlusPlus.Api.Data;
 using CustomizePlusPlus.Core.Data;
 using CustomizePlusPlus.Core.Extensions;
-using CustomizePlusPlus.Core.Services;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 
 namespace CustomizePlusPlus.Templates.Data;
 
-/// <summary>
-///     Encapsulates the user-controlled aspects of a template, ie all of
-///     the information that gets saved to disk by the plugin.
-/// </summary>
-public sealed class Template : ISavable, IFileSystemValue<Template>
+/// <summary> A template as Customize+ holds it (see <see cref="TemplateMirror"/>), or the editor's working copy; Customize+ saves it, Customize++ never does. </summary>
+public sealed class Template : IFileSystemValue<Template>
 {
     public const int Version = Constants.TemplateVersion;
 
@@ -42,6 +38,12 @@ public sealed class Template : ISavable, IFileSystemValue<Template>
         => Name;
 
     public Dictionary<string, BoneTransform> Bones { get; init; } = new();
+
+    /// <summary> Mirrored templates: the path in Customize+'s template tree ("Folder/Name") as last read, empty for loose templates. </summary>
+    internal string CplusPath { get; set; } = string.Empty;
+
+    /// <summary> Mirrored templates: the folder part of <see cref="CplusPath"/>, empty at the root. </summary>
+    internal string CplusFolder { get; set; } = string.Empty;
 
     public Template()
     {
@@ -110,95 +112,7 @@ public sealed class Template : ISavable, IFileSystemValue<Template>
 
     #endregion
 
-    #region Deserialization
-
-    public static Template Load(JObject obj)
-    {
-        var version = obj["Version"]?.ToObject<int>() ?? 0;
-        return version switch
-        {
-            4 or 5 or 6 => LoadV6(obj),
-            7 => LoadV7(obj),
-            _ => throw new Exception("The template to be loaded has no valid Version."),
-        };
-    }
-
-    private static Template LoadV7(JObject obj)
-    {
-        var template = LoadV6(obj);
-
-        template.Source = obj["Source"]?.ToObject<DataSource>() ?? throw new ArgumentNullException("Source");
-
-        return template;
-    }
-
-    private static Template LoadV6(JObject obj)
-    {
-        var creationDate = obj["CreationDate"]?.ToObject<DateTimeOffset>() ?? throw new ArgumentNullException("CreationDate");
-
-        var template = new Template()
-        {
-            CreationDate = creationDate,
-            UniqueId = obj["UniqueId"]?.ToObject<Guid>() ?? throw new ArgumentNullException("UniqueId"),
-            Name = obj["Name"]?.ToObject<string>() ?? throw new ArgumentNullException("Name"),
-            ModifiedDate = obj["ModifiedDate"]?.ToObject<DateTimeOffset>() ?? creationDate,
-            Bones = obj["Bones"]?.ToObject<Dictionary<string, BoneTransform>>() ?? throw new ArgumentNullException("Bones"),
-            IsWriteProtected = obj["IsWriteProtected"]?.ToObject<bool>() ?? false
-        };
-        if (template.ModifiedDate < creationDate)
-            template.ModifiedDate = creationDate;
-
-        ReadFileSystemPath(obj, template.Path);
-
-        return template;
-    }
-
-    #endregion
-
-    #region ISavable
-
-    public string ToFilePath(FilenameService fileNames)
-        => fileNames.TemplateFile(this);
-
-    public void Save(Stream stream)
-    {
-        //todo: replace with Utf8JsonWriter
-        using var writer = new StreamWriter(stream, null, -1, true); //stream should be left open as per luna docs
-        using var j = new JsonTextWriter(writer)
-        {
-            Formatting = Formatting.Indented,
-        };
-        var obj = JsonSerialize();
-        WriteFileSystemPath(obj);
-        obj.WriteTo(j);
-    }
-
-    public string LogName(string fileName)
-        => System.IO.Path.GetFileNameWithoutExtension(fileName);
-
-    #endregion
-
     string IFileSystemValue.Identifier
         => UniqueId.ToString();
-
-    private static void ReadFileSystemPath(JObject obj, DataPath path)
-    {
-        if (obj["FileSystemPath"] is not JObject pathObj)
-            return;
-
-        path.Folder = pathObj["Folder"]?.ToObject<string>() ?? string.Empty;
-        path.SortName = pathObj["SortName"]?.ToObject<string>();
-    }
-
-    private void WriteFileSystemPath(JObject obj)
-    {
-        if (Path.IsDefault)
-            return;
-
-        obj["FileSystemPath"] = new JObject
-        {
-            ["Folder"] = Path.Folder,
-            ["SortName"] = Path.SortName,
-        };
-    }
 }
+

@@ -54,7 +54,8 @@ public sealed class AnamnesisImportButton(
                     }
 
                     var template = templateManager.Create(Path.GetFileNameWithoutExtension(selectedFilePath), bones, false);
-                    templateManager.SetSource(template, DataSource.PoseImport);
+                    if (template != null)
+                        templateManager.SetSource(template, DataSource.PoseImport);
                 }
                 else
                 {

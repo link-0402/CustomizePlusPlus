@@ -1,14 +1,11 @@
 ﻿using CustomizePlusPlus.Core.Data;
-using CustomizePlusPlus.Core.Extensions;
-using CustomizePlusPlus.Templates.Data;
 using FFXIVClientStructs.FFXIV.Client.Graphics.Scene;
 using FFXIVClientStructs.Havok.Common.Base.Math.QsTransform;
-using static FFXIVClientStructs.Havok.Animation.Rig.hkaPose;
 
 namespace CustomizePlusPlus.Armatures.Data;
 
 /// <summary>
-///     Represents a single bone of an ingame character's skeleton.
+///     Represents a single bone of an ingame character's skeleton, read-only.
 /// </summary>
 public unsafe class ModelBone
 {
@@ -98,17 +95,6 @@ public unsafe class ModelBone
     /// </summary>
     public string BoneName;
 
-    /// <summary>
-    /// The transform that this model bone will impart upon its in-game sibling when the master armature
-    /// is applied to the in-game skeleton. Reference to transform contained in top most template in profile applied to character.
-    /// </summary>
-    public BoneTransform? CustomizedTransform { get; private set; }
-
-    /// <summary>
-    /// True if bone is linked to any template
-    /// </summary>
-    public bool IsActive => CustomizedTransform != null;
-
     public ModelBone(Armature arm, string codeName, int partialIdx, int boneIdx)
     {
         MasterArmature = arm;
@@ -116,34 +102,6 @@ public unsafe class ModelBone
         BoneIndex = boneIdx;
 
         BoneName = codeName;
-    }
-
-    /// <summary>
-    /// Link bone to specific template, unlinks if null is passed
-    /// </summary>
-    /// <param name="template"></param>
-    /// <returns></returns>
-    public bool LinkToTemplate(Template? template)
-    {
-        if (template == null)
-        {
-            if (CustomizedTransform == null)
-                return false;
-
-            CustomizedTransform = null;
-
-            CustomizePlusPlus.Logger.Verbose($"Unlinked {BoneName} from all templates");
-
-            return true;
-        }
-
-        if (!template.Bones.ContainsKey(BoneName))
-            return false;
-
-        CustomizePlusPlus.Logger.Verbose($"Linking {BoneName} to {template.Name}");
-        CustomizedTransform = template.Bones[BoneName];
-
-        return true;
     }
 
     /// <summary>
@@ -245,230 +203,35 @@ public unsafe class ModelBone
     /// <summary>
     /// Given a character base to which this model bone's master armature (presumably) applies,
     /// return the game's transform value for this model's in-game sibling within the given reference frame.
+    /// <see cref="Constants.NullTransform"/> when the character's skeleton doesn't have this bone (it changed since the armature was built).
     /// </summary>
     public hkQsTransformf GetGameTransform(CharacterBase* cBase, PoseType refFrame)
     {
+        if (cBase == null || cBase->Skeleton == null) return Constants.NullTransform;
 
         var skelly = cBase->Skeleton;
-        var pSkelly = skelly->PartialSkeletons[PartialSkeletonIndex];
-        var targetPose = pSkelly.GetHavokPose(Constants.TruePoseIndex);
-        //hkaPose* targetPose = cBase->Skeleton->PartialSkeletons[PartialSkeletonIndex].GetHavokPose(Constants.TruePoseIndex);
+        if (!IsInRange(PartialSkeletonIndex, skelly->PartialSkeletonCount)) return Constants.NullTransform;
 
-        if (targetPose == null) return Constants.NullTransform;
+        var targetPose = skelly->PartialSkeletons[PartialSkeletonIndex].GetHavokPose(Constants.TruePoseIndex);
+        if (targetPose == null || targetPose->Skeleton == null) return Constants.NullTransform;
 
-        if (BoneIndex >= targetPose->Skeleton->Bones.Length) return Constants.NullTransform;
-
-        return refFrame switch
-        {
-            PoseType.Local => targetPose->LocalPose[BoneIndex],
-            PoseType.Model => targetPose->ModelPose[BoneIndex],
-            _ => Constants.NullTransform
-            //TODO properly implement the other options
-        };
-    }
-
-    public hkQsTransformf* GetGameTransformAccess(CharacterBase* cBase, PoseType refFrame)
-    {
-
-        var skelly = cBase->Skeleton;
-        var pSkelly = skelly->PartialSkeletons[PartialSkeletonIndex];
-        var targetPose = pSkelly.GetHavokPose(Constants.TruePoseIndex);
-        //hkaPose* targetPose = cBase->Skeleton->PartialSkeletons[PartialSkeletonIndex].GetHavokPose(Constants.TruePoseIndex);
-
-        if (targetPose == null)
-            return null;
-
-        // It's really gonna crash without it, skeleton changes aren't getting picked up fast enough
-        if (BoneIndex >= targetPose->Skeleton->Bones.Length) return null;
-
-        return refFrame switch
-        {
-            PoseType.Local => targetPose->AccessBoneLocalSpace(BoneIndex),
-            PoseType.Model => targetPose->AccessBoneModelSpace(BoneIndex, PropagateOrNot.DontPropagate),
-            _ => null
-            //TODO properly implement the other options
-        }; ;
-    }
-
-    private void SetGameTransform(CharacterBase* cBase, hkQsTransformf transform, PoseType refFrame)
-    {
-        SetGameTransform(cBase, transform, PartialSkeletonIndex, BoneIndex, refFrame);
-    }
-
-    private static void SetGameTransform(CharacterBase* cBase, hkQsTransformf transform, int partialIndex, int boneIndex, PoseType refFrame)
-    {
-        var skelly = cBase->Skeleton;
-        var pSkelly = skelly->PartialSkeletons[partialIndex];
-        var targetPose = pSkelly.GetHavokPose(Constants.TruePoseIndex);
-        //hkaPose* targetPose = cBase->Skeleton->PartialSkeletons[PartialSkeletonIndex].GetHavokPose(Constants.TruePoseIndex);
-
-        if (targetPose == null || targetPose->ModelInSync == 0) return;
-
+        //the pose's own arrays too: indexing them isn't checked
         switch (refFrame)
         {
             case PoseType.Local:
-                targetPose->LocalPose.Data[boneIndex] = transform;
-                return;
-
+                return IsInRange(BoneIndex, Math.Min(targetPose->Skeleton->Bones.Length, targetPose->LocalPose.Length))
+                    ? targetPose->LocalPose[BoneIndex]
+                    : Constants.NullTransform;
             case PoseType.Model:
-                targetPose->ModelPose.Data[boneIndex] = transform;
-                return;
-
+                return IsInRange(BoneIndex, Math.Min(targetPose->Skeleton->Bones.Length, targetPose->ModelPose.Length))
+                    ? targetPose->ModelPose[BoneIndex]
+                    : Constants.NullTransform;
             default:
-                return;
-
-                //TODO properly implement the other options
+                return Constants.NullTransform; //TODO properly implement the other options
         }
     }
 
-    /// <summary>
-    /// Apply this model bone's associated transformation to its in-game sibling within
-    /// the skeleton of the given character base.
-    /// </summary>
-    public void ApplyModelTransform(CharacterBase* cBase)
-    {
-        if (!IsActive)
-            return;
-
-        if (cBase == null || CustomizedTransform == null || !CustomizedTransform.IsEdited())
-            return;
-
-        var doPropagate = CustomizedTransform.PropagateTranslation ||
-                          CustomizedTransform.PropagateRotation ||
-                          CustomizedTransform.PropagateScale;
-
-        if (!doPropagate)
-        {
-            var gameTransform = GetGameTransform(cBase, PoseType.Model);
-            if (!gameTransform.Equals(Constants.NullTransform))
-            {
-                var modify_Transform = CustomizedTransform.ModifyExistingTransform(gameTransform);
-                if (!modify_Transform.Equals(Constants.NullTransform))
-                {
-                    SetGameTransform(cBase, modify_Transform, PoseType.Model);
-                }
-            }
-
-            return;
-        }
-
-        var gameTransformAccess = GetGameTransformAccess(cBase, PoseType.Model);
-        if (gameTransformAccess == null)
-            return;
-
-        var initialPos = gameTransformAccess->Translation.ToVector3();
-        var initialRot = gameTransformAccess->Rotation.ToQuaternion();
-        var initialScale = gameTransformAccess->Scale.ToVector3();
-
-        var modTransform = CustomizedTransform.ModifyExistingTransform(*gameTransformAccess);
-        SetGameTransform(cBase, modTransform, PoseType.Model);
-
-        var pose = cBase->Skeleton->PartialSkeletons[PartialSkeletonIndex].GetHavokPose(Constants.TruePoseIndex);
-        if (pose == null || pose->ModelInSync == 0)
-            return;
-
-        var access2 = GetGameTransformAccess(cBase, PoseType.Model);
-        if (access2 == null)
-            return;
-
-        var childScaleToUse = access2->Scale.ToVector3();
-
-        if (CustomizedTransform.ChildScalingIndependent)
-        {
-            childScaleToUse = new Vector3(
-                initialScale.X * CustomizedTransform.ChildScaling.X,
-                initialScale.Y * CustomizedTransform.ChildScaling.Y,
-                initialScale.Z * CustomizedTransform.ChildScaling.Z
-            );
-        }
-
-        var shouldPropagateScale = CustomizedTransform.PropagateScale &&
-            (!CustomizedTransform.Scaling.Equals(Vector3.One) ||
-             (CustomizedTransform.ChildScalingIndependent && !CustomizedTransform.ChildScaling.Equals(Vector3.One)));
-
-        PropagateChildren(cBase, access2, initialPos, initialRot, initialScale,
-            CustomizedTransform.PropagateTranslation && !CustomizedTransform.Translation.Equals(Vector3.Zero),
-            CustomizedTransform.PropagateRotation && !CustomizedTransform.Rotation.Equals(Vector3.Zero),
-            shouldPropagateScale,
-            childScaleToUse);
-    }
-
-
-    public unsafe void PropagateChildren(CharacterBase* cBase, hkQsTransformf* transform, Vector3 initialPos, Quaternion initialRot, Vector3 initialScale, bool propagateTranslation, bool propagateRotation, bool propagateScale, Vector3 childScale, bool includePartials = true)
-    {
-        // Bone parenting
-        // Adapted from Anamnesis Studio code shared by Yuki - thank you!
-
-        // Original Parent Bone position after it had its offsets applied
-        var sourcePos = transform->Translation.ToVector3();
-
-        var deltaRot = transform->Rotation.ToQuaternion() / initialRot;
-        var deltaPos = sourcePos - initialPos;
-        var deltaScale = childScale / initialScale;
-
-        foreach (var child in GetDescendants())
-        {
-            // Plugin.Logger.Debug($"Propagating to {child.BoneName}...");
-            var access = child.GetGameTransformAccess(cBase, PoseType.Model);
-            if (access != null)
-            {
-
-                var offset = access->Translation.ToVector3() - sourcePos;
-
-                var matrix = InteropAlloc.GetMatrix(access);
-                if (propagateScale)
-                {
-                    var scaleMatrix = Matrix4x4.CreateScale(deltaScale, Vector3.Zero);
-                    matrix *= scaleMatrix;
-                    offset = Vector3.Transform(offset, scaleMatrix);
-                }
-                if (propagateRotation)
-                {
-                    matrix *= Matrix4x4.CreateFromQuaternion(deltaRot);
-                    offset = Vector3.Transform(offset, deltaRot);
-                }
-                matrix.Translation = deltaPos + sourcePos + offset;
-                InteropAlloc.SetMatrix(access, matrix);
-            }
-        }
-    }
-
-    public void ApplyModelScale(CharacterBase* cBase) => ApplyTransFunc(cBase, CustomizedTransform.ModifyExistingScale);
-    public void ApplyModelRotation(CharacterBase* cBase) => ApplyTransFunc(cBase, CustomizedTransform.ModifyExistingRotation);
-    public void ApplyModelFullTranslation(CharacterBase* cBase) => ApplyTransFunc(cBase, CustomizedTransform.ModifyExistingTranslationWithRotation);
-    public void ApplyStraightModelTranslation(CharacterBase* cBase) => ApplyTransFunc(cBase, CustomizedTransform.ModifyExistingTranslation);
-
-    private void ApplyTransFunc(CharacterBase* cBase, Func<hkQsTransformf, hkQsTransformf> modTrans)
-    {
-        if (!IsActive)
-            return;
-
-        if (cBase != null
-            && CustomizedTransform.IsEdited()
-            && GetGameTransform(cBase, PoseType.Model) is hkQsTransformf gameTransform
-            && !gameTransform.Equals(Constants.NullTransform))
-        {
-            var modTransform = modTrans(gameTransform);
-
-            if (!modTransform.Equals(gameTransform) && !modTransform.Equals(Constants.NullTransform))
-            {
-                SetGameTransform(cBase, modTransform, PoseType.Model);
-            }
-        }
-    }
-
-
-    /// <summary>
-    /// Checks for a non-zero and non-identity (root) scale.
-    /// </summary>
-    /// <param name="mb">The bone to check</param>
-    /// <returns>If the scale should be applied.</returns>
-    public bool IsModifiedScale()
-    {
-        if (!IsActive)
-            return false;
-        return CustomizedTransform.Scaling.X != 0 && CustomizedTransform.Scaling.X != 1 ||
-               CustomizedTransform.Scaling.Y != 0 && CustomizedTransform.Scaling.Y != 1 ||
-               CustomizedTransform.Scaling.Z != 0 && CustomizedTransform.Scaling.Z != 1;
-    }
+    /// <summary> Whether <paramref name="index"/> is one of the <paramref name="count"/> entries of a native array. </summary>
+    internal static bool IsInRange(int index, int count)
+        => index >= 0 && index < count;
 }

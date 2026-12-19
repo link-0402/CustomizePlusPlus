@@ -6,7 +6,7 @@ using FFXIVClientStructs.Havok.Common.Base.Math.QsTransform;
 namespace CustomizePlusPlus.Armatures.Services;
 
 /// <summary>
-/// Captures the watched character's Havok model-space poses right after Customize++ applies its bone edits in the render hook,
+/// Captures the watched character's Havok model-space poses in the render hook, after Customize+ applied its bone edits,
 /// so the UI overlay can read the rendered pose instead of the pre-edit pose visible during ImGui draw.
 /// </summary>
 public sealed unsafe class RenderedPoseSnapshot
@@ -17,6 +17,14 @@ public sealed unsafe class RenderedPoseSnapshot
     private hkQsTransformf[][] _partials = [];
     private int[] _boneCounts = [];
     private int _capturedPartialCount;
+
+    /// <summary> Whether a character is watched; nothing is captured while none is. </summary>
+    public bool HasTarget
+        => Volatile.Read(ref _targetCharacterBase) != 0;
+
+    /// <summary> Whether <paramref name="candidate"/> is the watched <paramref name="target"/>; never while none is watched. </summary>
+    internal static bool IsTarget(nint candidate, nint target)
+        => candidate != 0 && candidate == target;
 
     /// <summary> Sets the character draw object whose pose should be captured during the render hook. </summary>
     public void SetTarget(nint characterBase)
@@ -33,7 +41,7 @@ public sealed unsafe class RenderedPoseSnapshot
     /// <summary> Captures the live model-space poses when <paramref name="cBase"/> is the watched target. </summary>
     public void CaptureIfTarget(CharacterBase* cBase)
     {
-        if (cBase == null || (nint)cBase != Volatile.Read(ref _targetCharacterBase) || cBase->Skeleton == null)
+        if (!IsTarget((nint)cBase, Volatile.Read(ref _targetCharacterBase)) || cBase->Skeleton == null)
             return;
 
         var skeleton = cBase->Skeleton;

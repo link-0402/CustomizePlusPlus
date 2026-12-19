@@ -1,9 +1,6 @@
 ﻿using CustomizePlusPlus.Core.Data;
 using CustomizePlusPlus.Core.Extensions;
 using CustomizePlusPlus.GameData.Extensions;
-using CustomizePlusPlus.Profiles;
-using CustomizePlusPlus.Profiles.Data;
-using CustomizePlusPlus.Templates.Data;
 using CustomizePlusPlus.UI.Windows.BoneGizmo;
 using FFXIVClientStructs.FFXIV.Client.Graphics.Scene;
 using FFXIVClientStructs.Havok.Animation.Rig;
@@ -12,16 +9,11 @@ using Penumbra.GameData.Actors;
 namespace CustomizePlusPlus.Armatures.Data;
 
 /// <summary>
-/// Represents a "copy" of the ingame skeleton upon which the linked character profile is meant to operate.
-/// Acts as an interface by which the in-game skeleton can be manipulated on a bone-by-bone basis.
+/// A read-only "copy" of an in-game skeleton: bone names, indices, parents, twins and reference poses, for the editor's overlay,
+/// map and bone list. It applies nothing: Customize+ applies every template.
 /// </summary>
 public unsafe class Armature
 {
-    /// <summary>
-    /// Gets the Customize++ profile for which this mockup applies transformations.
-    /// </summary>
-    public Profile Profile { get; set; }
-
     /// <summary>
     /// Static identifier of the actor associated with this armature
     /// </summary>
@@ -44,20 +36,10 @@ public unsafe class Armature
     public bool IsBuilt => _partialSkeletons.Any();
 
     /// <summary>
-    /// Internal flag telling ArmatureManager that it should attempt to rebind profile to (another) profile whenever possible.
-    /// </summary>
-    public bool IsPendingProfileRebind { get; set; }
-
-    /// <summary>
     /// For debugging purposes, each armature is assigned a globally-unique ID number upon creation.
     /// </summary>
     private static uint _nextGlobalId;
     private readonly uint _localId;
-
-    /// <summary>
-    /// Binding telling which bones are bound to each template for this armature. Built from template list in profile.
-    /// </summary>
-    public Dictionary<string, Template> BoneTemplateBinding { get; init; }
 
     /// <summary>
     /// Each skeleton is made up of several smaller "partial" skeletons.
@@ -136,31 +118,26 @@ public unsafe class Armature
     //----------------------------------------------------------------------------------------------------
     #endregion
 
-    public Armature(ActorIdentifier actorIdentifier, Profile profile)
+    public Armature(ActorIdentifier actorIdentifier)
     {
         _localId = _nextGlobalId++;
 
         _partialSkeletons = Array.Empty<ModelBone[]>();
 
-        BoneTemplateBinding = new Dictionary<string, Template>();
-
         ActorIdentifier = actorIdentifier;
-        Profile = profile;
         IsVisible = false;
 
         UpdateLastSeen();
 
-        Profile.Armatures.Add(this);
-
-        CustomizePlusPlus.Logger.Debug($"Instantiated {this}, attached to {Profile}");
+        CustomizePlusPlus.Logger.Debug($"Instantiated {this}");
     }
 
     /// <inheritdoc/>
     public override string ToString()
     {
         return IsBuilt
-            ? $"Armature (#{_localId}) on {ActorIdentifier.IncognitoDebug()} ({Profile}) with {TotalBoneCount} bone/s"
-            : $"Armature (#{_localId}) on {ActorIdentifier.IncognitoDebug()} ({Profile}) with no skeleton reference";
+            ? $"Armature (#{_localId}) on {ActorIdentifier.IncognitoDebug()} with {TotalBoneCount} bone/s"
+            : $"Armature (#{_localId}) on {ActorIdentifier.IncognitoDebug()} with no skeleton reference";
     }
 
     public bool IsSkeletonUpdated(CharacterBase* cBase)
@@ -217,23 +194,7 @@ public unsafe class Armature
 
         _partialSkeletons = newPartials.Select(x => x.ToArray()).ToArray();
 
-        RebuildBoneTemplateBinding(); //todo: intentionally not calling ArmatureChanged.Type.Updated because this is pending rewrite
-
         CustomizePlusPlus.Logger.Debug($"Rebuilt {this}");
-    }
-
-    public BoneTransform? GetAppliedBoneTransform(string boneName)
-    {
-        if (BoneTemplateBinding.TryGetValue(boneName, out var template)
-            && template != null)
-        {
-            if (template.Bones.TryGetValue(boneName, out var boneTransform))
-                return boneTransform;
-            else
-                CustomizePlusPlus.Logger.Error($"Bone {boneName} is null in template {template.UniqueId}");
-        }
-
-        return null;
     }
 
     /// <summary>
@@ -337,25 +298,6 @@ public unsafe class Armature
         }
 
         return BoneInfluenceMath.ModelSpace(local, parents);
-    }
-
-    public void RebuildBoneTemplateBinding()
-    {
-        BoneTemplateBinding.Clear();
-
-        //the same resolver the profile panel shows, so the list and the armature can't disagree on a bone's template
-        var templates = Profile.Templates;
-        var layers = new TemplateStack.Layer[templates.Count];
-        for (var i = 0; i < templates.Count; ++i)
-            layers[i] = new TemplateStack.Layer(templates[i].Bones.Keys, !Profile.DisabledTemplates.Contains(templates[i].UniqueId));
-
-        foreach (var (bone, row) in TemplateStack.Winners(layers))
-            BoneTemplateBinding[bone] = templates[row];
-
-        foreach (var bone in GetAllBones())
-            bone.LinkToTemplate(BoneTemplateBinding.ContainsKey(bone.BoneName) ? BoneTemplateBinding[bone.BoneName] : null);
-
-        CustomizePlusPlus.Logger.Debug($"Rebuilt template binding for armature {_localId}");
     }
 
     private static bool AreTwinnedNames(string name1, string name2)
