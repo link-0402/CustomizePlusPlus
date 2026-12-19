@@ -228,6 +228,22 @@ public class InstalledCplusTests(InstalledCplusFixture cplus, ITestOutputHelper 
     }
 
     [InstalledCplusFact]
+    public void Events_UnsubscribingAfterCustomizePlusDisposedItsEventsReportsNoError()
+    {
+        var binding = cplus.Binding;
+        var templateChanged = Activator.CreateInstance(binding.TypeOf(M.TemplateChanged), [null])!;
+        var profileChanged = Activator.CreateInstance(binding.TypeOf(M.ProfileChanged), [null])!;
+        var errors = new List<string>();
+        var events = new CplusEvents(binding, templateChanged, profileChanged, (what, ex) => errors.Add($"{what}: {ex}"));
+
+        ((IDisposable)templateChanged).Dispose(); //Customize+ unloading first disposes its events' locks
+        ((IDisposable)profileChanged).Dispose();
+        events.Dispose();
+
+        Assert.Empty(errors);
+    }
+
+    [InstalledCplusFact]
     public void Events_AThrowingSubscriberStopsNeitherTheOthersNorReachesCustomizePlus()
     {
         var binding = cplus.Binding;

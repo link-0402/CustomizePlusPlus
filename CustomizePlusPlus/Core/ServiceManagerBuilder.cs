@@ -174,8 +174,7 @@ public static class ServiceManagerBuilder
     {
         services
             .AddSingleton<ProfileManager>()
-            .AddSingleton<ProfileFileSystem>()
-            .AddSingleton<TemplateEditorManager>();
+            .AddSingleton<ProfileFileSystem>();
 
         return services;
     }

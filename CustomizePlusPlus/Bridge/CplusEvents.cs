@@ -75,9 +75,12 @@ internal sealed class CplusEvents : IDisposable
             {
                 _binding.Call(unsubscribe, @event, handler);
             }
+            catch (ObjectDisposedException)
+            {
+                //Customize+ is already gone: its events disposed their locks, and our handlers with them
+            }
             catch (Exception ex)
             {
-                //Customize+ may already be gone: its events dispose their locks
                 ReportError($"Unsubscribing from {unsubscribe.TypeName} failed", ex);
             }
         }
