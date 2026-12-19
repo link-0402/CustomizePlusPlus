@@ -1,0 +1,101 @@
+<?xml version="1.0" encoding="utf-8"?>
+
+<Project Sdk="Dalamud.NET.Sdk/15.0.0">
+  <PropertyGroup>
+    <AssemblyTitle>CustomizePlusPlus</AssemblyTitle>
+    <!-- InternalName stays "CustomizePlus" so sync plugins detect it as Customize+; Dalamud loads <InternalName>.dll -->
+    <AssemblyName>CustomizePlus</AssemblyName>
+    <RootNamespace>CustomizePlusPlus</RootNamespace>
+    <Version>2.0.0.0</Version>
+    <Description>Customize++</Description>
+    <Copyright></Copyright>
+    <PackageProjectUrl>https://github.com/link-0402/CustomizePlusPlus</PackageProjectUrl>
+    <UseWindowsForms>false</UseWindowsForms>
+  </PropertyGroup>
+
+  <PropertyGroup>
+    <CopyLocalLockfileAssemblies>true</CopyLocalLockfileAssemblies>
+    <OutputPath>bin\$(Configuration)\</OutputPath>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Content Include="..\Data\icon.png">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+      <Visible>false</Visible>
+    </Content>
+    <Content Include="stylecop.json" />
+  </ItemGroup>
+
+  <!-- bone map pictures (Brio's artwork via Instant Pose, GPL-3.0); fixed names so they don't depend on the root namespace -->
+  <ItemGroup>
+    <EmbeddedResource Include="Resources\Pose\*.png" LogicalName="CustomizePlusPlus.Pose.%(Filename)%(Extension)" />
+  </ItemGroup>
+
+  <PropertyGroup>
+    <Use_DalamudPackager>false</Use_DalamudPackager>
+    <Use_Dalamud_ImGui>false</Use_Dalamud_ImGui>
+  </PropertyGroup>
+
+  <!-- Use_Dalamud_ImGui is off because the UI is ImSharp, so the gizmo binding is referenced on its own -->
+  <ItemGroup>
+    <Reference Include="Dalamud.Bindings.ImGuizmo" Private="false" />
+  </ItemGroup>
+
+  <!-- LinkUi (window header, tab strip, banners) is built on Dalamud's ImGui binding, so that is referenced on its own too -->
+  <ItemGroup>
+    <Reference Include="Dalamud.Bindings.ImGui" Private="false" />
+  </ItemGroup>
+
+  <!-- Direct3D for the bone influence glow; its shader source is compiled at first use -->
+  <ItemGroup>
+    <Reference Include="TerraFX.Interop.Windows">
+      <HintPath>$(DalamudLibPath)TerraFX.Interop.Windows.dll</HintPath>
+      <Private>False</Private>
+    </Reference>
+    <EmbeddedResource Include="UI\Windows\BoneGizmo\Shaders\BoneGlow.hlsl" LogicalName="CustomizePlusPlus.UI.Windows.BoneGizmo.Shaders.BoneGlow.hlsl" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="GitInfo" Version="3.6.0">
+      <PrivateAssets>all</PrivateAssets>
+      <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
+    </PackageReference>
+    <PackageReference Include="Microsoft.Extensions.DependencyInjection" Version="10.0.7" />
+    <PackageReference Include="StyleCop.Analyzers" Version="1.1.118">
+      <PrivateAssets>all</PrivateAssets>
+      <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
+    </PackageReference>
+    <ProjectReference Include="..\CustomizePlusPlus.GameData\CustomizePlusPlus.GameData.csproj" />
+    <ProjectReference Include="..\submodules\ECommonsLite\ECommonsLite\ECommonsLite.csproj" />
+    <ProjectReference Include="..\submodules\Luna\Luna\Luna.csproj" />
+    <ProjectReference Include="..\LinkUi\LinkUi\LinkUi.csproj" />
+
+    <ProjectReference Include="..\submodules\Luna\Luna.Generators\Luna.Generators.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <None Include="CustomizePlus.json">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </None>
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="CustomizePlusPlus.Tests" />
+  </ItemGroup>
+
+  <!--<PropertyGroup Condition="'$(Configuration)'=='Debug'">
+    <DefineConstants>INCOGNIFY_STRINGS</DefineConstants>
+  </PropertyGroup>-->
+
+  <PropertyGroup Condition="'$(Configuration)'=='Release' Or '$(Configuration)'=='ReleaseValidate'">
+    <DefineConstants>INCOGNIFY_STRINGS</DefineConstants>
+  </PropertyGroup>
+
+  <PropertyGroup Condition="'$(Configuration)'=='ReleaseValidate'">
+    <DefineConstants>VALIDATE_BUILD</DefineConstants>
+  </PropertyGroup>
+
+  <PropertyGroup>
+    <GitVersion>false</GitVersion>
+  </PropertyGroup>
+</Project>
