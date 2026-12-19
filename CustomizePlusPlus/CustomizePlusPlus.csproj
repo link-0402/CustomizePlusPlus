@@ -19,7 +19,8 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <Content Include="..\Data\icon.png">
+    <!-- Dalamud reads a dev plugin's installer icon from images\icon.png beside the DLL -->
+    <Content Include="..\Data\icon.png" Link="images\icon.png">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
       <Visible>false</Visible>
     </Content>
