@@ -6,7 +6,7 @@
     <!-- Dalamud loads <InternalName>.dll next to <InternalName>.json; Customize+ itself is CustomizePlus -->
     <AssemblyName>CustomizePlusPlus</AssemblyName>
     <RootNamespace>CustomizePlusPlus</RootNamespace>
-    <Version>2.0.0.2</Version>
+    <Version>1.0.0.0</Version>
     <Description>Customize++</Description>
     <Copyright></Copyright>
     <PackageProjectUrl>https://github.com/link-0402/CustomizePlusPlus</PackageProjectUrl>
