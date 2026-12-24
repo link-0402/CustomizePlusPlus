@@ -6,7 +6,7 @@ Additions over Customize+ include a clickable bone map, an on-screen bone gizmo 
 
 ## Installing
 
-Customize++ is in testing. In Dalamud, open `/xlsettings`, go to **Experimental**, turn on **Get plugin testing builds**, and add this custom plugin repository:
+In Dalamud, open `/xlsettings`, go to **Experimental**, and add this under **Custom Plugin Repositories**:
 
 ```text
 https://raw.githubusercontent.com/link-0402/DalamudPlugins/main/repo.json
